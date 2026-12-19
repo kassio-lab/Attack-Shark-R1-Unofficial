@@ -100,8 +100,9 @@ The hardware test does not mock USB traffic. Protocol-only tests exercise pure f
 icon and — for system-wide installs — a udev rule. The rule grants `uaccess` to
 the active seat for the wireless (`1d57:fa60`), wired (`1d57:fa61`) and legacy
 wired (`1d57:fa55`) product IDs, so the GUI can be launched without root. It is
-installed only when the prefix is `/usr`, because udev does not read per-user
-directories; `R1_INSTALL_UDEV_RULES` overrides that choice.
+installed only under system prefixes (`/usr` and `/usr/local`), because udev
+does not read per-user directories; `R1_INSTALL_UDEV_RULES` overrides that
+choice.
 
 The icon is installed at `hicolor/512x512/apps`, matching the 512×512 source
 file. A generated `uninstall` target removes exactly the files recorded in

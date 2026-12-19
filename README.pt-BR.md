@@ -106,8 +106,8 @@ Isso instala:
 - `attackshark-r1-unofficial.png` — ícone do aplicativo
 - `99-attackshark-r1.rules` — regra udev para acesso USB sem root
 
-em `/usr/local` por padrão. A regra udev só é instalada quando o prefixo é
-`/usr` (o padrão do empacotamento por distribuições); use
+em `/usr/local` por padrão. A regra udev só é instalada em prefixos de sistema
+(`/usr` e `/usr/local`, ambos lidos pelo udev); use
 `-DR1_INSTALL_UDEV_RULES=ON` para forçá-la ou `=OFF` para ignorá-la. Depois de
 instalar ou remover a regra, recarregue o udev:
 

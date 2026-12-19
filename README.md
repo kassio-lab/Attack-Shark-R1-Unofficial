@@ -106,8 +106,8 @@ This installs:
 - `attackshark-r1-unofficial.png` — application icon
 - `99-attackshark-r1.rules` — udev rule for non-root USB access
 
-into `/usr/local` by default. The udev rule is only installed when the prefix is
-`/usr` (the default for distribution packaging); pass
+into `/usr/local` by default. The udev rule is only installed for system
+prefixes (`/usr` and `/usr/local`, both of which udev reads); pass
 `-DR1_INSTALL_UDEV_RULES=ON` to force it, or `=OFF` to skip it. After installing
 or removing the rule, reload udev:
 
