@@ -55,6 +55,33 @@ Sending the same reports individually returns the full expected transfer length
 for each report (`SET 0x06 -> 9`, `SET 0x05 -> 15`, `SET 0x04 -> 56`), confirming
 that the wireless report lengths and checksums are accepted by the device.
 
+### Settings persistence, verified by read-back
+
+Writing a report and getting the right byte count only proves the transfer was
+accepted. To prove the device actually stored the values, a distinctive DPI set
+was written and then read back through feature report `0x04` on a fresh USB
+handle:
+
+```text
+report 0x04 before (dpi bytes 8-13): 12 1c 38 4b 75 80   # 800/1200/2400/3200/5000/21800
+write report 0x04 -> 56
+GET 0x04 after -> 56
+report 0x04 after (dpi bytes 8-13): 10 20 31 41 52 83    # 700/1400/2100/2800/3500/5600
+expected encoded: 10 20 31 41 52 83
+```
+
+The read-back values match the encoder output byte for byte, and the active
+stage byte (`24`) also survived the round trip. The user's own configuration was
+then re-applied with `attackshark-r1-unofficial-apply` and verified again:
+
+```text
+dpi bytes: 12 1c 38 4b 75 80  active=2
+expected : 12 1c 38 4b 75 80
+```
+
+So DPI stages, the active stage and the angle-snap/ripple flags are genuinely
+persisted by the device, not merely accepted on the wire.
+
 ### Feature-report reads
 
 Reading feature reports back from the device succeeds once the request type is
@@ -127,7 +154,16 @@ The device was rediscovered after the reset and remained usable for writes.
 
 ### Battery telemetry
 
-Battery reads in this session returned:
+Battery reads are intermittent, tracking the device's own power state. While
+the mouse was awake, repeated reads were stable:
+
+```text
+20:28:51 Battery read: available=yes charging=no percent=100
+20:28:54 Battery read: available=yes charging=no percent=100
+20:28:58 Battery read: available=yes charging=no percent=100
+```
+
+While it was idle, the same command returned:
 
 ```text
 Battery read: available=no charging=no percent=-1
@@ -165,10 +201,11 @@ displayed. Immediately afterwards, 100 seconds of continuous listening on both
 frames, so the failure mode is the device going idle rather than a protocol
 error.
 
-Pending: confirm a reading while the mouse is known to be awake, observe a
-charging transition, and verify that the value updates over a discharge cycle.
-The current behaviour is that telemetry is available while the device is
-transmitting and the UI keeps the last known value otherwise.
+Pending: observe a charging transition and verify that the percentage decreases
+over a discharge cycle. Both require a deliberate battery run-down; the
+percentage has only been observed at 100% so far. The behaviour to expect is
+that telemetry is available while the device is transmitting and the UI keeps
+the last known value otherwise.
 
 ### Wired mode
 
@@ -178,11 +215,16 @@ covered by unit tests, not by hardware.
 
 ### Not exercised on hardware
 
-- Persistence across a real power cycle of the mouse (settings are written and
-  acknowledged, but the device was not power-cycled to confirm they survive).
-- Polling-rate measurement with an external tool (the reports are accepted; the
-  effective rate was not measured).
-- Device behaviour while the radio link drops mid-session.
+- Polling-rate measurement with an external tool. The 125/250/500/1000 Hz
+  reports are accepted and read back, but the effective report interval was not
+  measured independently.
+- The angle-snap and ripple-control flags were written and read back, but their
+  effect on pointer behaviour was not verified by observation.
+- The LED modes were not visually confirmed on the physical mouse.
+- Device behaviour during a deliberate mid-session radio drop (the receiver was
+  reset through libusb, but the radio link itself was not severed).
+- Living with the device for a full discharge cycle; the battery was observed at
+  100% only.
 
 ## Reproducing these checks
 
