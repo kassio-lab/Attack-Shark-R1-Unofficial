@@ -8,6 +8,13 @@
 
 # Attack Shark R1 Unofficial
 
+<p align="center">
+  <a href="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/actions/workflows/build.yml"><img src="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/actions/workflows/build.yml/badge.svg" alt="Build and test"></a>
+  <a href="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.1"><img src="https://img.shields.io/badge/version-0.1.0--alpha.1-orange" alt="Versão 0.1.0-alpha.1"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="Licença MIT"></a>
+  <img src="https://img.shields.io/badge/platform-Linux-lightgrey" alt="Plataforma: Linux">
+</p>
+
 > Um utilitário leve de configuração para Linux para o mouse gamer Attack Shark R1.
 
 O **Attack Shark R1 Unofficial** é uma aplicação desktop independente para configurar e monitorar o Attack Shark R1 no Linux. Ele oferece uma interface Qt escura e responsiva para configurações do dispositivo, estágios de DPI, gerenciamento de energia, iluminação, status da bateria e integração com o sistema, comunicando-se diretamente com o mouse via USB.

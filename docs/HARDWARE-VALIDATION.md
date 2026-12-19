@@ -137,21 +137,38 @@ The cause was investigated rather than assumed:
 
 - The receiver's vendor collection endpoints were all monitored: interface 2 /
   endpoint `0x83`, plus `0x82` and `0x84` on interfaces 1 and 3. None delivered
-  frames for up to 40 seconds, before and after a `libusb_reset_device`.
+  frames for up to 100 seconds, before and after a `libusb_reset_device`.
 - Reading the mouse's own HID interface through `/dev/hidraw1` produced **zero**
-  reports over 6 seconds — no motion, no button data, no battery frames.
+  reports over 6 and then 100 seconds — no motion, no button data, no battery
+  frames.
 - Writing configuration reports succeeds (see above) but produced no
   acknowledgement frame, which the protocol documentation describes as the
   device-to-host event channel.
 
-Together these indicate the mouse itself was powered off, asleep or out of radio
-range, with only the receiver enumerated on USB. One earlier session on the same
-machine did report `available=yes charging=no percent=100` immediately after a
-USB rebind, which shows the decode path works; that is a single observation and
-is not treated as proof of reliable telemetry.
+Together these indicate the mouse itself was asleep or out of radio range, with
+only the receiver enumerated on USB.
 
-Pending: confirm a live reading while the mouse is awake, observe a charging
-transition, and verify that the value updates over a discharge cycle.
+The decode path is nevertheless confirmed on real hardware. Starting the
+application with a fresh configuration directory produced:
+
+```text
+$ cat $XDG_CONFIG_HOME/AttackSharkR1Unofficial/app.conf
+[General]
+lastBatteryPercent=100
+```
+
+That key is written only in the success branch of the battery handler, and the
+matching window rendered **Battery: 100%** in the title bar at the same time.
+In other words, one live read succeeded, the value was decoded, persisted and
+displayed. Immediately afterwards, 100 seconds of continuous listening on both
+`0x83` and `0x84`, plus 100 seconds of direct `/dev/hidraw1` reads, returned zero
+frames, so the failure mode is the device going idle rather than a protocol
+error.
+
+Pending: confirm a reading while the mouse is known to be awake, observe a
+charging transition, and verify that the value updates over a discharge cycle.
+The current behaviour is that telemetry is available while the device is
+transmitting and the UI keeps the last known value otherwise.
 
 ### Wired mode
 
