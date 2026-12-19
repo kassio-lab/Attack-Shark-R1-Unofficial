@@ -1,0 +1,271 @@
+<p align="center">
+  <img src="docs/art.jpeg" alt="Attack Shark R1 Unofficial — utilitário de configuração para Linux para o mouse Attack Shark R1" width="100%">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>Português (Brasil)</strong>
+</p>
+
+# Attack Shark R1 Unofficial
+
+> Um utilitário leve de configuração para Linux para o mouse gamer Attack Shark R1.
+
+O **Attack Shark R1 Unofficial** é uma aplicação desktop independente para configurar e monitorar o Attack Shark R1 no Linux. Ele oferece uma interface Qt escura e responsiva para configurações do dispositivo, estágios de DPI, gerenciamento de energia, iluminação, status da bateria e integração com o sistema, comunicando-se diretamente com o mouse via USB.
+
+O código atual é uma implementação independente organizada em camadas próprias de núcleo, hardware, aplicação e interface. O comportamento do protocolo foi validado com o dispositivo físico e complementado por documentação pública de engenharia reversa. Consulte [docs/PROVENANCE.md](docs/PROVENANCE.md) para a auditoria completa de procedência e [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para o desenho dos módulos.
+
+> **Projeto não oficial.** Este projeto é independente e mantido pela comunidade. Não é afiliado, endossado, patrocinado ou associado à Attack Shark, à Guangzhou Shijunxingcheng Electronics Technology Co., Ltd. ou à PixArt Imaging Inc. Nomes de produtos e marcas registradas pertencem aos seus respectivos proprietários.
+
+## Funcionalidades
+
+### Dispositivo e bateria
+- Detecta dispositivos Attack Shark pelo vendor ID USB (`0x1d57`), incluindo o receptor sem fio (`fa60`), o modo com fio (`fa61`) e o ID com fio mais antigo (`fa55`).
+- Prioriza a interface com fio quando o cabo está conectado e oferece seleção manual de dispositivo, atualização e opção **Show All**.
+- Decodifica os quadros de bateria do Attack Shark R1/X6 (`03 10 40`, `03 10 60`) e o formato de quadro do X11 (`03 55 40 01`).
+- Exibe a porcentagem da bateria na barra de título e a atualiza em segundo plano a cada 60 segundos.
+- Informa o carregamento com fio como **Charging via USB**; a interface do cabo não expõe porcentagem, então o último valor conhecido fica no tooltip.
+
+### Desempenho
+- Polling rate: 125 Hz, 250 Hz, 500 Hz e 1000 Hz.
+- Tempo de resposta das teclas: 4–50 ms em passos de 2 ms.
+- Controles de Angle Snap e Ripple Control.
+- Seis estágios de DPI editáveis (50–22000 DPI), com estágio ativo selecionável e aviso de DPI na tela.
+
+### Energia e iluminação
+- Temporizador de suspensão (1–30 minutos) e de suspensão profunda (1–40 minutos).
+- Modos de LED: Disabled, Breathing, Neon e Color Breathing.
+- Exibição do modo de LED selecionado no momento.
+
+### Configurações e integração com o sistema
+- Seleção de dispositivo, atualização da lista e opção **Show All**.
+- Perfis integrados: **Default**, **Efficiency**, **Workstation** e **Performance**.
+- **Minimize to System Tray** com ações Show/Hide e Quit.
+- **Run at startup** por meio de uma entrada de autostart XDG.
+- Configurações em etapas com **Cancel** / **OK**.
+- Instância única: ao abrir o aplicativo novamente, a janela existente é focalizada.
+- Utilitário headless `attackshark-r1-unofficial-apply` para reaplicar as configurações salvas sem abrir a interface gráfica.
+
+### Interface
+- Janela escura sem moldura, com barra de título própria e redimensionamento pelas bordas e cantos.
+- Três páginas: **Performance**, **Power & LED** e **Settings**.
+- Layout responsivo que escala tipografia, ícones, controles, cards, margens e espaçamentos de janelas compactas (mínimo 640×440) até 4K/tela cheia. A rolagem vertical aparece apenas quando necessário.
+- Interface em inglês.
+
+## Interface
+
+<p align="center">
+  <img src="docs/screenshots/performance.png" alt="Página Performance do Attack Shark R1 Unofficial no tamanho de referência 1336×754" width="100%">
+</p>
+
+<p align="center"><em>Página Performance no tamanho de referência 1336×754.</em></p>
+
+## Tecnologias
+
+- **C++17**
+- **Qt Widgets**, com Qt Network para IPC de instância única e Qt Concurrent para leitura de bateria em segundo plano
+- **CMake** 3.16+
+- **libudev** para descoberta de dispositivos de entrada
+- **libusb-1.0** para transferências USB de controle e interrupção
+
+## Requisitos
+
+- Sessão desktop Linux (X11 ou Wayland; a integração com a bandeja exige suporte a system tray / StatusNotifier).
+- Compilador com suporte a C++17, CMake 3.16 ou superior e `pkg-config`.
+- Pacotes de desenvolvimento do Qt Widgets, Qt Network e Qt Concurrent. Os arquivos de build suportam Qt 5 e Qt 6; esta branch é desenvolvida e validada com Qt 6.
+- Pacotes de desenvolvimento de `libudev` e `libusb-1.0`.
+- Permissão para acessar a interface USB do mouse. O instalador inclui uma regra udev (`packaging/99-attackshark-r1.rules`) que concede acesso à sessão ativa via `uaccess`; consulte [Permissões USB](#permissões-usb).
+
+No Arch Linux / CachyOS, os pacotes usados no desenvolvimento são:
+
+```sh
+sudo pacman -S --needed cmake base-devel pkg-config qt6-base libusb systemd-libs
+```
+
+Em outras distribuições, instale os pacotes equivalentes de desenvolvimento do Qt, CMake, `pkg-config`, libudev e libusb-1.0.
+
+## Instalação
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+sudo cmake --install build
+```
+
+Isso instala:
+
+- `attackshark-r1-unofficial` — aplicativo gráfico
+- `attackshark-r1-unofficial-apply` — utilitário headless de configurações
+- `attackshark-r1-unofficial.desktop` — entrada de desktop
+- `attackshark-r1-unofficial.png` — ícone do aplicativo
+- `99-attackshark-r1.rules` — regra udev para acesso USB sem root
+
+em `/usr/local` por padrão. A regra udev só é instalada quando o prefixo é
+`/usr` (o padrão do empacotamento por distribuições); use
+`-DR1_INSTALL_UDEV_RULES=ON` para forçá-la ou `=OFF` para ignorá-la. Depois de
+instalar ou remover a regra, recarregue o udev:
+
+```sh
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+Para uma instalação por usuário, sem root:
+
+```sh
+cmake -B build -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build -j$(nproc)
+cmake --install build
+```
+
+Isso instala `~/.local/bin/attackshark-r1-unofficial` e a entrada de menu em
+`~/.local/share/applications`; a regra udev é omitida porque o udev não lê
+diretórios por usuário.
+
+Para remover os arquivos instalados:
+
+```sh
+sudo cmake --build build --target uninstall
+```
+
+### Permissões USB
+
+O aplicativo se comunica com o mouse via libusb e precisa de acesso de escrita ao
+nó USB. A regra `packaging/99-attackshark-r1.rules` concede esse acesso ao
+usuário conectado localmente com `TAG+="uaccess"` (em vez do mais amplo
+`MODE="0666"`), cobrindo o receptor sem fio (`1d57:fa60`), o cabo com fio
+(`1d57:fa61`) e o ID com fio mais antigo (`1d57:fa55`).
+
+A regra é instalada em `<prefix>/lib/udev/rules.d`. Instalando em `/usr/local`,
+o arquivo fica em `/usr/local/lib/udev/rules.d`, que o udev lê nativamente. Para
+uma configuração portátil, copie também para `/etc/udev/rules.d` e recarregue o
+udev. Com a regra ativa, o aplicativo não precisa rodar como root; quando
+iniciado por `sudo`/`pkexec`, ele retorna ao usuário do desktop antes de abrir a
+janela.
+
+## Utilização
+
+Abra o **Attack Shark R1 Unofficial** pelo menu de aplicativos ou execute:
+
+```sh
+attackshark-r1-unofficial
+```
+
+- **Performance**: escolha polling rate, tempo de resposta das teclas, Angle Snap, Ripple Control e valores de DPI. Clique em um estágio de DPI para torná-lo ativo. Pressione **Apply** para enviar as configurações ao mouse.
+- **Power & LED**: ajuste os temporizadores de suspensão e suspensão profunda e selecione o modo de LED. Pressione **Apply** para enviá-los ao mouse.
+- **Settings**: escolha o dispositivo, ative opcionalmente **Show All**, aplique um perfil e alterne **Minimize to System Tray** ou **Run at startup**. Use **Cancel** para descartar alterações pendentes ou **OK** para salvá-las. O botão **Apply** do perfil aplica o preset selecionado imediatamente.
+
+As configurações são armazenadas com Qt `QSettings` em:
+
+```text
+~/.config/AttackSharkR1Unofficial/app.conf
+```
+
+Quando **Run at startup** está ativado, o aplicativo cria:
+
+```text
+~/.config/autostart/attackshark-r1-unofficial.desktop
+```
+
+Para reaplicar as configurações salvas sem abrir a interface gráfica:
+
+```sh
+attackshark-r1-unofficial-apply
+```
+
+O utilitário aguarda brevemente o mouse aparecer e retorna código diferente de zero se o dispositivo não for encontrado ou se as configurações não puderem ser aplicadas.
+
+## Estrutura do projeto
+
+```text
+.
+├── src/
+│   ├── app/              # Sessão desktop, tema e instância única
+│   ├── core/             # Modelo de configurações, perfis, persistência e integração
+│   ├── hardware/         # Descoberta, transporte USB, protocolo e controlador
+│   ├── ui/               # Janela principal, páginas e widgets desenhados sob medida
+│   ├── cli/              # Utilitário headless de configurações
+│   └── main.cpp          # Ponto de entrada da interface gráfica
+├── tests/                # Testes unitários, de interface e de hardware físico
+├── docs/                 # Arquitetura, procedência, arte e capturas de tela
+├── assets/               # Recursos do Qt
+├── packaging/            # Entrada de desktop e ícone
+├── CMakeLists.txt
+├── CONTRIBUTING.md
+├── CHANGELOG.md
+├── CODE_OF_CONDUCT.md
+├── SECURITY.md
+├── LICENSE
+├── README.md
+└── README.pt-BR.md
+```
+
+## Testes
+
+O projeto inclui testes automatizados que não exigem hardware, além de uma sonda claramente separada para hardware físico.
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build -j$(nproc)
+ctest --test-dir build --output-on-failure
+```
+
+- `r1.protocol` valida a codificação dos relatórios, o codec de DPI, a decodificação de quadros de bateria e caminhos de erro.
+- `r1.settings` valida limites, perfis, persistência via QSettings e integração de autostart.
+- `r1.ui` exercita a interface Qt offscreen, incluindo controles, configurações em etapas, integração de startup e invariantes de layout responsivo.
+- `r1.hardware.probe` usa os backends reais libudev/libusb. É marcado com o label `hardware`, exige um mouse Attack Shark físico e é ignorado pelo CTest quando nenhum dispositivo está presente.
+
+Para exercitar manualmente o caminho real de escrita:
+
+```sh
+./build/tests/r1_hardware_probe --apply
+```
+
+Isso aplica as configurações salvas ao dispositivo detectado. A sonda não simula comunicação USB; testes de protocolo operam apenas sobre buffers de bytes e não representam uma sessão de hardware.
+
+## Estado atual do desenvolvimento
+
+**Pré-release / desenvolvimento inicial.** A versão atual é [`v0.1.0-alpha.1`](https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.1), o primeiro pré-release público da implementação independente. Interfaces, tratamento de protocolo e comportamentos ainda podem mudar antes da 1.0. As alterações são registradas em [CHANGELOG.md](CHANGELOG.md).
+
+## Limitações conhecidas
+
+- Os perfis podem ser aplicados, mas ainda não podem ser salvos, carregados ou editados.
+- O suporte a macros não está implementado.
+- No modo USB com fio, o mouse não informa a porcentagem da bateria; a interface mostra **Charging via USB** e mantém o último valor conhecido no tooltip.
+- A telemetria da bateria depende de quadros do receptor; enquanto o mouse está suspenso ou ocioso, a barra de título pode mostrar **Battery Info unavailable** até receber um quadro válido.
+- A interface do aplicativo está disponível apenas em inglês no momento.
+- Ainda não há pacotes de distribuição (AUR, `.deb` etc.); o repositório inclui uma regra udev para acesso USB.
+- O projeto tem como alvo o Attack Shark R1. Alguns caminhos de protocolo também reconhecem quadros de bateria do X11/X6 e o ID com fio mais antigo, mas esses dispositivos não são o alvo principal e podem apresentar diferenças não testadas.
+- A CI compila e executa os testes no Ubuntu; os testes de hardware continuam locais. Consulte [`.github/workflows/build.yml`](.github/workflows/build.yml).
+- A licença MIT cobre o código-fonte, a documentação e a arte original deste repositório. Consulte [docs/PROVENANCE.md](docs/PROVENANCE.md) para a auditoria de procedência.
+
+## Roadmap
+
+- Adicionar salvamento, carregamento e edição de perfis personalizados.
+- Avaliar suporte a macros dentro dos limites do protocolo documentado.
+- Fornecer empacotamento para distribuições populares (Arch/AUR, Debian, Fedora).
+- Ampliar a cobertura de hardware validado em modelos compatíveis da Attack Shark.
+
+Os itens do roadmap são intenções, não compromissos nem funcionalidades atuais.
+
+## Como contribuir
+
+Contribuições, relatos de bugs e testes em hardware são bem-vindos. Leia [CONTRIBUTING.md](CONTRIBUTING.md) antes de abrir uma issue ou pull request e siga o [Código de Conduta](CODE_OF_CONDUCT.md).
+
+Para problemas de segurança, siga [SECURITY.md](SECURITY.md) em vez de abrir uma issue pública.
+
+## Créditos e referências
+
+- O comportamento do protocolo foi verificado com referências públicas de engenharia reversa:
+  - [4mrco/attack-shark-r1-rs](https://github.com/4mrco/attack-shark-r1-rs)
+  - [HarukaYamamoto0/attack-shark-x11-driver](https://github.com/HarukaYamamoto0/attack-shark-x11-driver/)
+- A procedência arquivo por arquivo está em [docs/PROVENANCE.md](docs/PROVENANCE.md), e o histórico independente é explicado em [docs/HISTORY.md](docs/HISTORY.md).
+- O que foi verificado em hardware físico, e o que continua pendente, está em [docs/HARDWARE-VALIDATION.md](docs/HARDWARE-VALIDATION.md).
+- Arte principal dos READMEs gerada com Gemini e fornecida pelo mantenedor do projeto.
+- Os ícones atuais da interface são desenhados diretamente em `src/ui/widgets.cpp`.
+- Toda a arte incluída é original deste projeto; consulte a auditoria de procedência para detalhes.
+
+## Licença
+
+O código-fonte, a documentação e os assets de imagem deste repositório são distribuídos sob a [Licença MIT](LICENSE).
+
+A licença MIT não reivindica a propriedade de bibliotecas de terceiros (Qt, libudev, libusb) nem de fatos de protocolo referenciados para interoperabilidade de hardware. Consulte [NOTICE](NOTICE) para o escopo exato, marcas e notas sobre pesquisa de terceiros.

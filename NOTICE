@@ -1,0 +1,30 @@
+Attack Shark R1 Unofficial
+Copyright (c) 2026 Attack Shark R1 Unofficial contributors
+
+This project is licensed under the MIT License (see LICENSE).
+
+Scope of the license
+--------------------
+The MIT License applies to the source code, documentation and image assets
+authored for this repository.
+
+It does not apply to:
+  - third-party libraries linked at build or run time, including Qt
+    (LGPL-3.0 / GPL-3.0 / commercial), libudev (LGPL-2.1-or-later) and
+    libusb-1.0 (LGPL-2.1-or-later), which remain under their own licenses;
+  - protocol facts, USB identifiers and frame layouts required for hardware
+    interoperability, which are functional information rather than authored
+    expression.
+
+Trademarks
+----------
+"Attack Shark" and product names are trademarks of their respective owners.
+This project is unofficial and is not affiliated with, endorsed by or
+sponsored by Attack Shark, Guangzhou Shijunxingcheng Electronics Technology
+Co., Ltd. or PixArt Imaging Inc.
+
+Third-party research
+--------------------
+Protocol behaviour was cross-checked against public reverse-engineering
+documentation. See docs/PROVENANCE.md for the list of references and the full
+file-by-file provenance audit.

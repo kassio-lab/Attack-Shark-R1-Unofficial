@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Contributing guide
+    url: https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/blob/main/CONTRIBUTING.md
+    about: Read the development and validation guidelines before contributing.
+  - name: Security policy
+    url: https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/blob/main/SECURITY.md
+    about: Report security issues privately instead of opening a public issue.

@@ -1,0 +1,9 @@
+.qtcreator/
+.idea/
+.vscode/
+.cache/
+build/
+build-*/
+cmake-build-*/
+*.user
+aur/

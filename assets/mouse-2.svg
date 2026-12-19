@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="498" height="1000" viewBox="0 0 249 500">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c9cbce"/>
+      <stop offset="0.04" stop-color="#eceef0"/>
+      <stop offset="0.10" stop-color="#fdfdfd"/>
+      <stop offset="0.18" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#f6f7f9"/>
+      <stop offset="0.75" stop-color="#eff0f2"/>
+      <stop offset="0.92" stop-color="#e1e3e6"/>
+      <stop offset="1" stop-color="#d2d4d7"/>
+    </linearGradient>
+    <linearGradient id="wheel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#101113"/>
+      <stop offset="0.2" stop-color="#34363a"/>
+      <stop offset="0.55" stop-color="#45474b"/>
+      <stop offset="0.8" stop-color="#55575b"/>
+      <stop offset="1" stop-color="#1d1e21"/>
+    </linearGradient>
+    <linearGradient id="cap" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#c3c6ca"/>
+      <stop offset="0.35" stop-color="#e9eaec"/>
+      <stop offset="0.7" stop-color="#d3d5d8"/>
+      <stop offset="1" stop-color="#b9bdc2"/>
+    </linearGradient>
+    <linearGradient id="sideButton" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#cfd2d6"/>
+      <stop offset="0.4" stop-color="#f4f5f7"/>
+      <stop offset="1" stop-color="#c1c5ca"/>
+    </linearGradient>
+    <radialGradient id="ledGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#7dfff8" stop-opacity="0.7"/>
+      <stop offset="1" stop-color="#7dfff8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sheen" cx="0.4" cy="0.24" r="0.6">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur2" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="2"/>
+    </filter>
+    <filter id="blur6" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+  </defs>
+
+
+  <path d="M 98 22
+           C 112 22 128 22 140 22
+           C 150 23 160 27 170 33
+           C 183 40 200 45 212 52
+           C 222 56 227 61 229 66
+           C 231 71 232 75 232 85
+           L 231 200
+           C 231 240 233 280 236 320
+           C 237 340 237 360 235 380
+           C 234 390 233 396 231 400
+           C 228 414 226 420 220 428
+           C 213 440 206 446 198 451
+           C 190 457 178 465 165 470
+           C 156 474 150 475 145 475
+           C 138 476 111 476 104 475
+           C 99 475 93 474 84 470
+           C 71 465 59 457 51 451
+           C 43 446 36 440 29 428
+           C 23 420 21 414 18 400
+           C 15 396 13 390 12 380
+           C 10 360 11 340 12 320
+           C 14 280 14 240 13 200
+           C 11 150 10 100 13 80
+           C 11 75 11 71 12 65
+           C 15 58 25 52 36 47
+           C 48 42 64 35 80 30
+           C 86 27 93 24 98 22 Z"
+        fill="url(#body)" stroke="#b5bac0" stroke-width="1"/>
+
+  <path d="M 98 25
+           C 110 23 128 23 140 25
+           C 149 26 159 30 168 36
+           C 181 43 197 48 209 55
+           C 218 59 223 64 225 69
+           C 227 74 228 78 228 87
+           L 227 200
+           C 227 240 229 280 232 320
+           C 233 340 233 359 231 379
+           C 230 388 229 393 227 397
+           C 224 411 222 417 216 425
+           C 209 437 202 443 194 448
+           C 186 454 174 462 161 467
+           C 153 471 147 472 142 472
+           C 136 473 113 473 107 472
+           C 102 472 96 471 88 467
+           C 75 462 63 454 55 448
+           C 47 443 40 437 33 425
+           C 27 417 25 411 22 397
+           C 19 393 17 388 16 379
+           C 14 359 15 340 16 320
+           C 18 280 18 240 17 200
+           C 15 150 14 102 17 87
+           C 15 78 16 74 18 69
+           C 21 61 31 55 41 50
+           C 53 44 65 39 77 33
+           C 85 28 90 25 98 25 Z"
+        fill="none" stroke="#ffffff" stroke-width="2" opacity="0.8"/>
+
+  <path d="M 98 23
+           C 110 21 128 21 140 23
+           C 150 24 160 28 170 34
+           C 183 41 200 46 212 53
+           C 220 58 226 64 230 73
+           C 216 79 199 87 183 99
+           C 168 110 150 120 124.5 120
+           C 99 120 81 110 66 99
+           C 50 87 33 79 19 73
+           C 23 64 29 58 37 53
+           C 49 46 66 41 79 34
+           C 89 28 91 24 98 23 Z"
+        fill="url(#sheen)" opacity="0.55"/>
+
+  <path d="M 122.5 146 L 122.5 227" stroke="#b7bcc1" stroke-width="1.2"/>
+  <path d="M 15 233 C 55 227 95 223 124.5 223 C 154 223 194 227 234 233"
+        fill="none" stroke="#b7bcc1" stroke-width="1.4"/>
+
+  <rect x="11" y="168" width="11" height="63" rx="5.2"
+        fill="url(#sideButton)" stroke="#aeb3b9" stroke-width="0.9"/>
+  <rect x="11" y="239" width="11" height="63" rx="5.2"
+        fill="url(#sideButton)" stroke="#aeb3b9" stroke-width="0.9"/>
+  <path d="M 16 172 L 16 227" stroke="#ffffff" stroke-width="1.4" opacity="0.9"/>
+  <path d="M 16 243 L 16 298" stroke="#ffffff" stroke-width="1.4" opacity="0.9"/>
+
+  <rect x="110" y="42" width="29" height="38" rx="10" fill="url(#cap)"/>
+  <rect x="113" y="46" width="23" height="30" rx="8" fill="#d9dbde" opacity="0.85"/>
+  <rect x="135" y="49" width="2" height="23" rx="1" fill="#9ea3a8" opacity="0.55"/>
+
+  <rect x="101" y="72" width="42" height="79" rx="9" fill="#c8cbd0" opacity="0.42"/>
+  <rect x="105" y="78" width="34" height="67" rx="6"
+        fill="url(#wheel)" stroke="#0b0c0e" stroke-width="0.8"/>
+  <g stroke="#9aa0a5" stroke-width="0.8" opacity="0.28" stroke-linecap="round">
+    <line x1="108" y1="86" x2="136" y2="86"/>
+    <line x1="108" y1="93" x2="136" y2="93"/>
+    <line x1="108" y1="100" x2="136" y2="100"/>
+    <line x1="108" y1="107" x2="136" y2="107"/>
+    <line x1="108" y1="114" x2="136" y2="114"/>
+    <line x1="108" y1="121" x2="136" y2="121"/>
+    <line x1="108" y1="128" x2="136" y2="128"/>
+    <line x1="108" y1="135" x2="136" y2="135"/>
+  </g>
+  <rect x="132.5" y="80" width="4" height="63" rx="2" fill="#a7adb2" opacity="0.3"/>
+  <rect x="106.5" y="80" width="2.5" height="63" rx="1.25" fill="#000000" opacity="0.35"/>
+
+  <rect x="117" y="242" width="13" height="4" rx="2" fill="#5ae6e1"/>
+  <rect x="112" y="237" width="23" height="14" rx="7" fill="url(#ledGlow)" opacity="0.5"/>
+
+  <path d="M 48 405 C 72 432 98 446 124.5 446 C 151 446 177 432 201 405"
+        fill="none" stroke="#ffffff" stroke-width="5" opacity="0.16" filter="url(#blur2)"/>
+</svg>

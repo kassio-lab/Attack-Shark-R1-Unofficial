@@ -1,0 +1,1379 @@
+#include "ui/main_window.h"
+
+#include "core/device_settings.h"
+#include "core/profile_catalog.h"
+#include "core/system_integration.h"
+#include "hardware/device_discovery.h"
+#include "hardware/mouse_controller.h"
+#include "hardware/protocol.h"
+#include "ui/widgets.h"
+
+#include <QAbstractButton>
+#include <QAction>
+#include <QApplication>
+#include <QCloseEvent>
+#include <QFont>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPixmap>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSignalBlocker>
+#include <QStackedWidget>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrent>
+
+namespace r1::ui {
+
+namespace {
+
+class PageScrollArea : public QScrollArea
+{
+public:
+    explicit PageScrollArea(QWidget *parent = nullptr)
+        : QScrollArea(parent)
+    {
+        setFrameShape(QFrame::NoFrame);
+        setWidgetResizable(false);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        setStyleSheet(QStringLiteral("QScrollArea { background: transparent; border: none; }"));
+        setAutoFillBackground(false);
+        viewport()->setAutoFillBackground(false);
+        viewport()->setStyleSheet(QStringLiteral("background: transparent;"));
+    }
+
+    void setPageContent(QWidget *content)
+    {
+        m_content = content;
+        setWidget(content);
+        syncContentSize();
+    }
+
+    void syncContentSize()
+    {
+        if (!m_content)
+            return;
+        const int vw = viewport()->width();
+        const int vh = viewport()->height();
+        if (vw <= 0 || vh <= 0)
+            return;
+        int requiredHeight = vh;
+        if (QLayout *layout = m_content->layout()) {
+            layout->activate();
+            requiredHeight = qMax(requiredHeight, layout->minimumSize().height());
+        }
+        if (m_content->width() != vw || m_content->height() != requiredHeight)
+            m_content->resize(vw, requiredHeight);
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QScrollArea::resizeEvent(event);
+        syncContentSize();
+    }
+
+    void showEvent(QShowEvent *event) override
+    {
+        QScrollArea::showEvent(event);
+        syncContentSize();
+    }
+
+private:
+    QWidget *m_content = nullptr;
+};
+
+constexpr auto kAppTitle = "Attack Shark R1 Unofficial";
+
+QString const kFieldLabelColor = QStringLiteral("#a4abb1");
+QString const kValueColor = QStringLiteral("#e9ebed");
+
+void activateLayoutTree(QLayout *layout)
+{
+    if (!layout)
+        return;
+    for (int i = 0; i < layout->count(); ++i) {
+        if (QLayoutItem *item = layout->itemAt(i)) {
+            if (QLayout *child = item->layout())
+                activateLayoutTree(child);
+        }
+    }
+    layout->activate();
+}
+
+QWidget *makeTransparentWidget(QWidget *parent = nullptr)
+{
+    auto *widget = new QWidget(parent);
+    widget->setStyleSheet(QStringLiteral("background: transparent;"));
+    return widget;
+}
+
+QString scrollBarStyle(int width, int minHeight, int radius)
+{
+    return QStringLiteral(
+        "QScrollBar:vertical { background: transparent; width: %1px; margin: 0px; }"
+        "QScrollBar::handle:vertical { background: #3a3d40; min-height: %2px; border-radius: %3px; }"
+        "QScrollBar::handle:vertical:hover { background: #4a4e52; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }")
+        .arg(width).arg(minHeight).arg(radius);
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget *parent)
+    : QMainWindow(parent)
+{
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+    setAttribute(Qt::WA_TranslucentBackground, true);
+    setWindowTitle(QString::fromLatin1(kAppTitle));
+    setWindowIcon(QIcon(QStringLiteral(":/images/assets/mouse.png")));
+    resize(1336, 754);
+    setMinimumSize(640, 440);
+
+    buildUi();
+    loadSettings();
+    refreshSettingsPageFromStorage();
+    setCurrentPage(0);
+
+    if (m_store.loadPreferences().minimizeToTray)
+        setupSystemTray();
+
+    createResizeGrips();
+    updateResponsiveLayout();
+    updateResizeGrips();
+}
+
+MainWindow::~MainWindow() = default;
+
+// ---------------------------------------------------------------------------
+// UI construction
+// ---------------------------------------------------------------------------
+
+void MainWindow::buildUi()
+{
+    auto *root = new QWidget(this);
+    root->setObjectName(QStringLiteral("root"));
+    root->setStyleSheet(QStringLiteral("QWidget#root { background: transparent; }"));
+    setCentralWidget(root);
+
+    auto *rootLayout = new QVBoxLayout(root);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+
+    m_titleBar = new TitleBar(root);
+    rootLayout->addWidget(m_titleBar);
+
+    auto *body = new QWidget(root);
+    body->setObjectName(QStringLiteral("body"));
+    body->setAttribute(Qt::WA_TranslucentBackground, true);
+    body->setStyleSheet(QStringLiteral("QWidget#body { background: transparent; }"));
+    auto *bodyLayout = new QHBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+
+    auto *sidebar = new SidebarWidget(body);
+    auto *sidebarLayout = new QVBoxLayout(sidebar);
+    UiTheme::setResponsiveMargins(sidebarLayout, 15, 16, 18, 20);
+    UiTheme::setResponsiveSpacing(sidebarLayout, 8);
+
+    m_nav[0] = new NavButton(NavButton::Pulse, QStringLiteral("Performance"), sidebar);
+    m_nav[0]->setObjectName(QStringLiteral("navPerformance"));
+    m_nav[1] = new NavButton(NavButton::Bulb, QStringLiteral("Power & LED"), sidebar);
+    m_nav[1]->setObjectName(QStringLiteral("navPowerLed"));
+    m_nav[2] = new NavButton(NavButton::Gear, QStringLiteral("Settings"), sidebar);
+    m_nav[2]->setObjectName(QStringLiteral("navSettings"));
+    for (int i = 0; i < 3; ++i) {
+        m_nav[i]->setAutoExclusive(false);
+        sidebarLayout->addWidget(m_nav[i]);
+        connect(m_nav[i], &QAbstractButton::clicked, this, [this, i]() {
+            setCurrentPage(i);
+        });
+    }
+    sidebarLayout->addStretch(1);
+
+    m_stack = new QStackedWidget(body);
+    m_stack->setStyleSheet(QStringLiteral("QStackedWidget { background: transparent; }"));
+    m_stack->setFocusPolicy(Qt::StrongFocus);
+    m_stack->addWidget(createPerformancePage());
+    m_stack->addWidget(createPowerPage());
+    m_stack->addWidget(createSettingsPage());
+
+    bodyLayout->addWidget(sidebar);
+    bodyLayout->addWidget(m_stack, 1);
+    rootLayout->addWidget(body, 1);
+
+    connect(m_titleBar, &TitleBar::minimizeRequested, this, &QWidget::showMinimized);
+    connect(m_titleBar, &TitleBar::maximizeRequested, this, &MainWindow::onMaximizeRequested);
+    connect(m_titleBar, &TitleBar::closeRequested, this, &QWidget::close);
+}
+
+QWidget *MainWindow::createPageContent(PageWidget *page)
+{
+    auto *outer = new QVBoxLayout(page);
+    outer->setContentsMargins(0, 0, 0, 0);
+    outer->setSpacing(0);
+
+    auto *scroll = new PageScrollArea(page);
+    scroll->setObjectName(QStringLiteral("pageScroll"));
+
+    auto *content = new QWidget;
+    content->setObjectName(QStringLiteral("pageContent"));
+    content->setAutoFillBackground(false);
+    content->setAttribute(Qt::WA_TranslucentBackground, true);
+    content->setStyleSheet(QStringLiteral("QWidget#pageContent { background: transparent; }"));
+    scroll->setPageContent(content);
+    m_pageScrolls.append(scroll);
+    outer->addWidget(scroll);
+    return content;
+}
+
+void MainWindow::registerCard(CardWidget *card, int baseHeight)
+{
+    if (!card)
+        return;
+    m_cardBases.append(qMakePair(card, baseHeight));
+    card->setFixedHeight(UiTheme::px(baseHeight));
+}
+
+QWidget *MainWindow::createMouseColumn()
+{
+    auto *column = makeTransparentWidget();
+    UiTheme::setResponsiveWidth(column, 390);
+    column->setAttribute(Qt::WA_TranslucentBackground, true);
+
+    auto *layout = new QVBoxLayout(column);
+    UiTheme::setResponsiveMargins(layout, 0, 95, 0, 0);
+    layout->setSpacing(0);
+
+    auto *mouse = new QLabel(column);
+    mouse->setAlignment(Qt::AlignCenter);
+    mouse->setStyleSheet(QStringLiteral("background: transparent;"));
+    mouse->setAttribute(Qt::WA_TranslucentBackground, true);
+    m_mouseColumns.append(column);
+    m_mouseImages.append(mouse);
+
+    layout->addWidget(mouse, 0, Qt::AlignHCenter | Qt::AlignTop);
+    layout->addStretch(1);
+    return column;
+}
+
+PageWidget *MainWindow::createPerformancePage()
+{
+    auto *page = new PageWidget;
+    QWidget *content = createPageContent(page);
+    auto *pageLayout = new QHBoxLayout(content);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->setSpacing(0);
+    pageLayout->addWidget(createMouseColumn());
+
+    auto *right = makeTransparentWidget(content);
+    auto *rightLayout = new QVBoxLayout(right);
+    UiTheme::setResponsiveMargins(rightLayout, 0, 69, 33, 36);
+    rightLayout->setSpacing(0);
+
+    // --- Sensor & Performance card ---
+    auto *card1 = new CardWidget(right);
+    registerCard(card1, 253);
+    auto *c1 = new QVBoxLayout(card1);
+    UiTheme::setResponsiveMargins(c1, 25, 24, 26, 15);
+    c1->setSpacing(0);
+
+    QLabel *title1 = UiTheme::makeLabel(QStringLiteral("Sensor & Performance"),
+                                        19, QFont::DemiBold, QStringLiteral("#f0f2f3"), card1);
+    UiTheme::setResponsiveHeight(title1, 26);
+    c1->addWidget(title1);
+    UiTheme::addGap(c1, 26, false, card1);
+
+    auto makeColumn = [](const QString &labelText, int labelHeight, int gap,
+                         QWidget *control, QWidget *parent) -> QWidget * {
+        auto *column = makeTransparentWidget(parent);
+        auto *layout = new QVBoxLayout(column);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        QLabel *label = UiTheme::makeLabel(labelText, 16, QFont::Normal,
+                                           kFieldLabelColor, column);
+        UiTheme::setResponsiveHeight(label, labelHeight);
+        layout->addWidget(label);
+        UiTheme::addGap(layout, gap, false, column);
+        layout->addWidget(control);
+        return column;
+    };
+
+    auto *row1 = new QHBoxLayout;
+    row1->setContentsMargins(0, 0, 0, 0);
+    UiTheme::setResponsiveSpacing(row1, 24);
+
+    m_pollingCombo = new StyledComboBox;
+    m_pollingCombo->setObjectName(QStringLiteral("pollingRateCombo"));
+    m_pollingCombo->addItems({QStringLiteral("125Hz"), QStringLiteral("250Hz"),
+                              QStringLiteral("500Hz"), QStringLiteral("1000Hz")});
+    m_pollingCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    row1->addWidget(makeColumn(QStringLiteral("Polling Rate"), 22, 13,
+                               m_pollingCombo, card1), 1);
+
+    auto *keyControl = makeTransparentWidget();
+    UiTheme::setResponsiveHeight(keyControl, 37);
+    auto *keyLayout = new QHBoxLayout(keyControl);
+    keyLayout->setContentsMargins(0, 0, 0, 0);
+    keyLayout->setSpacing(0);
+    m_keyRespSlider = new SmartSlider(keyControl);
+    m_keyRespSlider->setObjectName(QStringLiteral("keyResponseSlider"));
+    m_keyRespSlider->setRange(4, 50);
+    m_keyRespSlider->setSingleStep(2);
+    m_keyRespValue = UiTheme::makeLabel(QStringLiteral("4 ms"), 16, QFont::Normal,
+                                        kValueColor, keyControl);
+    m_keyRespValue->setObjectName(QStringLiteral("keyResponseValue"));
+    m_keyRespValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    keyLayout->addWidget(m_keyRespSlider, 1, Qt::AlignVCenter);
+    UiTheme::addGap(keyLayout, 14, true, keyControl);
+    keyLayout->addWidget(m_keyRespValue, 0, Qt::AlignVCenter);
+    row1->addWidget(makeColumn(QStringLiteral("Key Response Time"), 22, 13,
+                               keyControl, card1), 1);
+    c1->addLayout(row1);
+    UiTheme::addGap(c1, 28, false, card1);
+
+    auto *row2 = new QHBoxLayout;
+    row2->setContentsMargins(0, 0, 0, 0);
+    UiTheme::setResponsiveSpacing(row2, 24);
+
+    auto makeToggleControl = [](ToggleSwitch *toggle, QLabel *&labelOut,
+                                QWidget *parent) -> QWidget * {
+        auto *control = makeTransparentWidget(parent);
+        UiTheme::setResponsiveHeight(control, 26);
+        auto *layout = new QHBoxLayout(control);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        layout->addWidget(toggle, 0, Qt::AlignVCenter);
+        UiTheme::addGap(layout, 12, true, control);
+        labelOut = UiTheme::makeLabel(QStringLiteral("Off"), 16, QFont::Normal,
+                                      QStringLiteral("#e3e6e8"), control);
+        layout->addWidget(labelOut, 0, Qt::AlignVCenter);
+        layout->addStretch(1);
+        return control;
+    };
+
+    m_angleToggle = new ToggleSwitch;
+    m_angleToggle->setObjectName(QStringLiteral("angleSnapToggle"));
+    row2->addWidget(makeColumn(QStringLiteral("Angle Snap"), 22, 14,
+                               makeToggleControl(m_angleToggle, m_angleValue, card1),
+                               card1), 1);
+
+    m_rippleToggle = new ToggleSwitch;
+    m_rippleToggle->setObjectName(QStringLiteral("rippleControlToggle"));
+    row2->addWidget(makeColumn(QStringLiteral("Ripple Control"), 22, 14,
+                               makeToggleControl(m_rippleToggle, m_rippleValue, card1),
+                               card1), 1);
+    c1->addLayout(row2);
+
+    connect(m_angleToggle, &QAbstractButton::toggled, this, [this](bool) { updateValueLabels(); });
+    connect(m_rippleToggle, &QAbstractButton::toggled, this, [this](bool) { updateValueLabels(); });
+    connect(m_keyRespSlider, &SmartSlider::valueChanged, this, [this](int) { updateValueLabels(); });
+
+    // --- DPI Stages card ---
+    auto *card2 = new CardWidget(right);
+    registerCard(card2, 253);
+    auto *c2 = new QVBoxLayout(card2);
+    UiTheme::setResponsiveMargins(c2, 25, 24, 26, 29);
+    c2->setSpacing(0);
+
+    QLabel *title2 = UiTheme::makeLabel(QStringLiteral("DPI Stages"),
+                                        19, QFont::DemiBold, QStringLiteral("#f0f2f3"), card2);
+    UiTheme::setResponsiveHeight(title2, 26);
+    c2->addWidget(title2);
+    UiTheme::addGap(c2, 22, false, card2);
+
+    auto *grid = new QGridLayout;
+    grid->setContentsMargins(0, 0, 0, 0);
+    UiTheme::setResponsiveGridSpacing(grid, 24, 19);
+    const core::DeviceSettings defaultSettings;
+    for (int i = 0; i < 6; ++i) {
+        auto *row = new DpiStageRow(i, card2);
+        row->setObjectName(QStringLiteral("dpiStageRow%1").arg(i + 1));
+        row->setValue(defaultSettings.dpiStages[i]);
+        m_dpiRows[i] = row;
+        grid->addWidget(row, i / 2, i % 2);
+        connect(row, &DpiStageRow::selected, this, &MainWindow::onDpiRowSelected);
+    }
+    grid->setColumnStretch(0, 1);
+    grid->setColumnStretch(1, 1);
+    c2->addLayout(grid);
+
+    rightLayout->addWidget(card1);
+    UiTheme::addGap(rightLayout, 24, false, right);
+    rightLayout->addWidget(card2);
+    rightLayout->addStretch(1);
+
+    auto *bottomRow = new QHBoxLayout;
+    bottomRow->setContentsMargins(0, 0, 0, 0);
+    bottomRow->setSpacing(0);
+    bottomRow->addStretch(1);
+    auto *applyButton = UiTheme::makePrimaryButton(QStringLiteral("Apply"));
+    applyButton->setObjectName(QStringLiteral("performanceApplyButton"));
+    UiTheme::setResponsiveSize(applyButton, 85, 39);
+    connect(applyButton, &QPushButton::clicked, this, &MainWindow::onApplyClicked);
+    bottomRow->addWidget(applyButton);
+    rightLayout->addLayout(bottomRow);
+
+    pageLayout->addWidget(right, 1);
+    return page;
+}
+
+PageWidget *MainWindow::createPowerPage()
+{
+    auto *page = new PageWidget;
+    QWidget *content = createPageContent(page);
+    auto *pageLayout = new QHBoxLayout(content);
+    pageLayout->setContentsMargins(0, 0, 0, 0);
+    pageLayout->setSpacing(0);
+    pageLayout->addWidget(createMouseColumn());
+
+    auto *right = makeTransparentWidget(content);
+    auto *rightLayout = new QVBoxLayout(right);
+    UiTheme::setResponsiveMargins(rightLayout, 0, 69, 33, 36);
+    rightLayout->setSpacing(0);
+
+    // --- Power Management card ---
+    auto *card1 = new CardWidget(right);
+    registerCard(card1, 261);
+    auto *c1 = new QVBoxLayout(card1);
+    UiTheme::setResponsiveMargins(c1, 25, 24, 26, 26);
+    c1->setSpacing(0);
+
+    QLabel *title1 = UiTheme::makeLabel(QStringLiteral("Power Management"),
+                                        19, QFont::DemiBold, QStringLiteral("#f0f2f3"), card1);
+    UiTheme::setResponsiveHeight(title1, 26);
+    c1->addWidget(title1);
+    UiTheme::addGap(c1, 26, false, card1);
+
+    auto makeTimerBlock = [](const QString &text, SmartSlider *&sliderOut,
+                             QLabel *&valueOut, int minValue, int maxValue,
+                             QWidget *parent) -> QWidget * {
+        auto *block = makeTransparentWidget(parent);
+        auto *layout = new QVBoxLayout(block);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        QLabel *label = UiTheme::makeLabel(text, 16, QFont::Normal, kFieldLabelColor, block);
+        UiTheme::setResponsiveHeight(label, 22);
+        layout->addWidget(label);
+        UiTheme::addGap(layout, 16, false, block);
+
+        auto *control = makeTransparentWidget(block);
+        UiTheme::setResponsiveHeight(control, 28);
+        auto *controlLayout = new QHBoxLayout(control);
+        controlLayout->setContentsMargins(0, 0, 0, 0);
+        controlLayout->setSpacing(0);
+
+        sliderOut = new SmartSlider(control);
+        sliderOut->setObjectName(text == QStringLiteral("Sleep Time")
+                                 ? QStringLiteral("sleepTimeSlider")
+                                 : QStringLiteral("deepSleepTimeSlider"));
+        sliderOut->setRange(minValue, maxValue);
+        sliderOut->setSingleStep(1);
+        valueOut = UiTheme::makeLabel(QStringLiteral("1 min"), 16, QFont::Normal,
+                                      kValueColor, control);
+        valueOut->setObjectName(text == QStringLiteral("Sleep Time")
+                                ? QStringLiteral("sleepTimeValue")
+                                : QStringLiteral("deepSleepTimeValue"));
+        valueOut->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        controlLayout->addWidget(sliderOut, 1, Qt::AlignVCenter);
+        UiTheme::addGap(controlLayout, 14, true, control);
+        controlLayout->addWidget(valueOut, 0, Qt::AlignVCenter);
+        layout->addWidget(control);
+        return block;
+    };
+
+    c1->addWidget(makeTimerBlock(QStringLiteral("Sleep Time"), m_sleepSlider,
+                                 m_sleepValue, 1, 30, card1));
+    UiTheme::addGap(c1, 27, false, card1);
+    c1->addWidget(makeTimerBlock(QStringLiteral("Deep Sleep Time"), m_deepSlider,
+                                 m_deepValue, 1, 40, card1));
+
+    connect(m_sleepSlider, &SmartSlider::valueChanged, this, [this](int) { updateValueLabels(); });
+    connect(m_deepSlider, &SmartSlider::valueChanged, this, [this](int) { updateValueLabels(); });
+
+    // --- Lighting card ---
+    auto *card2 = new CardWidget(right);
+    registerCard(card2, 243);
+    auto *c2 = new QVBoxLayout(card2);
+    UiTheme::setResponsiveMargins(c2, 25, 26, 26, 0);
+    c2->setSpacing(0);
+
+    QLabel *title2 = UiTheme::makeLabel(QStringLiteral("Lighting"),
+                                        19, QFont::DemiBold, QStringLiteral("#f0f2f3"), card2);
+    UiTheme::setResponsiveHeight(title2, 26);
+    c2->addWidget(title2);
+    UiTheme::addGap(c2, 24, false, card2);
+
+    QLabel *colorLabel = UiTheme::makeLabel(QStringLiteral("Color mode"), 16,
+                                            QFont::Normal, kFieldLabelColor, card2);
+    UiTheme::setResponsiveHeight(colorLabel, 22);
+    c2->addWidget(colorLabel);
+    UiTheme::addGap(c2, 10, false, card2);
+
+    m_colorCombo = new StyledComboBox(card2);
+    m_colorCombo->setObjectName(QStringLiteral("colorModeCombo"));
+    m_colorCombo->addItems({QStringLiteral("Disabled"), QStringLiteral("Breathing"),
+                            QStringLiteral("Neon"), QStringLiteral("Color Breathing")});
+    UiTheme::setResponsiveHeight(m_colorCombo, 38);
+    m_colorCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    c2->addWidget(m_colorCombo);
+    UiTheme::addGap(c2, 22, false, card2);
+
+    m_activeColorLabel = UiTheme::makeLabel(QStringLiteral("Active LED Color: Disabled"),
+                                            16, QFont::Normal,
+                                            QStringLiteral("#848b91"), card2);
+    m_activeColorLabel->setObjectName(QStringLiteral("activeColorLabel"));
+    UiTheme::setResponsiveHeight(m_activeColorLabel, 22);
+    c2->addWidget(m_activeColorLabel);
+    c2->addStretch(1);
+
+    connect(m_colorCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::onColorModeChanged);
+
+    rightLayout->addWidget(card1);
+    UiTheme::addGap(rightLayout, 25, false, right);
+    rightLayout->addWidget(card2);
+    rightLayout->addStretch(1);
+
+    auto *bottomRow = new QHBoxLayout;
+    bottomRow->setContentsMargins(0, 0, 0, 0);
+    bottomRow->setSpacing(0);
+    bottomRow->addStretch(1);
+    auto *applyButton = UiTheme::makePrimaryButton(QStringLiteral("Apply"));
+    applyButton->setObjectName(QStringLiteral("powerApplyButton"));
+    UiTheme::setResponsiveSize(applyButton, 85, 39);
+    connect(applyButton, &QPushButton::clicked, this, &MainWindow::onApplyClicked);
+    bottomRow->addWidget(applyButton);
+    rightLayout->addLayout(bottomRow);
+
+    pageLayout->addWidget(right, 1);
+    return page;
+}
+
+PageWidget *MainWindow::createSettingsPage()
+{
+    auto *page = new PageWidget;
+    QWidget *content = createPageContent(page);
+    auto *pageLayout = new QVBoxLayout(content);
+    UiTheme::setResponsiveMargins(pageLayout, 31, 78, 33, 31);
+    pageLayout->setSpacing(0);
+
+    // --- Device & Profiles card ---
+    auto *card1 = new CardWidget(content);
+    registerCard(card1, 268);
+    auto *c1 = new QVBoxLayout(card1);
+    UiTheme::setResponsiveMargins(c1, 24, 10, 20, 0);
+    c1->setSpacing(0);
+
+    QLabel *title1 = UiTheme::makeLabel(QStringLiteral("Device & Profiles"),
+                                        19, QFont::DemiBold, QStringLiteral("#f0f2f3"), card1);
+    UiTheme::setResponsiveHeight(title1, 26);
+    c1->addWidget(title1);
+    UiTheme::addGap(c1, 8, false, card1);
+
+    QLabel *deviceLabel = UiTheme::makeLabel(QStringLiteral("Device"), 16,
+                                             QFont::Normal, kFieldLabelColor, card1);
+    UiTheme::setResponsiveHeight(deviceLabel, 22);
+    c1->addWidget(deviceLabel);
+    UiTheme::addGap(c1, 4, false, card1);
+
+    auto *deviceRow = makeTransparentWidget(card1);
+    UiTheme::setResponsiveHeight(deviceRow, 39);
+    auto *deviceRowLayout = new QHBoxLayout(deviceRow);
+    deviceRowLayout->setContentsMargins(0, 0, 0, 0);
+    deviceRowLayout->setSpacing(0);
+
+    m_deviceCombo = new StyledComboBox(deviceRow);
+    m_deviceCombo->setObjectName(QStringLiteral("deviceCombo"));
+    UiTheme::setResponsiveSize(m_deviceCombo, 346, 37);
+    m_deviceCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    deviceRowLayout->addWidget(m_deviceCombo, 0, Qt::AlignVCenter);
+    UiTheme::addGap(deviceRowLayout, 10, true, deviceRow);
+
+    auto *refreshButton = new IconButton(deviceRow);
+    refreshButton->setObjectName(QStringLiteral("refreshDevicesButton"));
+    connect(refreshButton, &QAbstractButton::clicked,
+            this, &MainWindow::onRefreshDevicesClicked);
+    deviceRowLayout->addWidget(refreshButton, 0, Qt::AlignVCenter);
+    UiTheme::addGap(deviceRowLayout, 18, true, deviceRow);
+
+    m_showAllToggle = new ToggleSwitch(deviceRow);
+    m_showAllToggle->setObjectName(QStringLiteral("showAllToggle"));
+    connect(m_showAllToggle, &QAbstractButton::toggled,
+            this, &MainWindow::onShowAllToggled);
+    deviceRowLayout->addWidget(m_showAllToggle, 0, Qt::AlignVCenter);
+    UiTheme::addGap(deviceRowLayout, 12, true, deviceRow);
+
+    QLabel *showAllLabel = UiTheme::makeLabel(QStringLiteral("Show All"), 16,
+                                              QFont::Normal, QStringLiteral("#dfe2e5"), deviceRow);
+    deviceRowLayout->addWidget(showAllLabel, 0, Qt::AlignVCenter);
+    deviceRowLayout->addStretch(1);
+    c1->addWidget(deviceRow);
+    UiTheme::addGap(c1, 28, false, card1);
+
+    QLabel *profilesLabel = UiTheme::makeLabel(QStringLiteral("Profiles"), 16,
+                                               QFont::Normal, kFieldLabelColor, card1);
+    UiTheme::setResponsiveHeight(profilesLabel, 22);
+    c1->addWidget(profilesLabel);
+    UiTheme::addGap(c1, 5, false, card1);
+
+    auto *profileRow = makeTransparentWidget(card1);
+    UiTheme::setResponsiveHeight(profileRow, 39);
+    auto *profileRowLayout = new QHBoxLayout(profileRow);
+    profileRowLayout->setContentsMargins(0, 0, 0, 0);
+    profileRowLayout->setSpacing(0);
+
+    m_profileCombo = new StyledComboBox(profileRow);
+    m_profileCombo->setObjectName(QStringLiteral("profileCombo"));
+    for (const core::BuiltInProfile &profile : core::builtInProfiles())
+        m_profileCombo->addItem(profile.name);
+    UiTheme::setResponsiveSize(m_profileCombo, 346, 37);
+    m_profileCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    profileRowLayout->addWidget(m_profileCombo, 0, Qt::AlignVCenter);
+    UiTheme::addGap(profileRowLayout, 10, true, profileRow);
+
+    auto *applyButton = UiTheme::makeSecondaryButton(QStringLiteral("Apply"), profileRow);
+    applyButton->setObjectName(QStringLiteral("profileApplyButton"));
+    UiTheme::setResponsiveSize(applyButton, 85, 34);
+    connect(applyButton, &QPushButton::clicked, this, &MainWindow::onApplyProfileClicked);
+    profileRowLayout->addWidget(applyButton, 0, Qt::AlignVCenter);
+    profileRowLayout->addStretch(1);
+    c1->addWidget(profileRow);
+    c1->addStretch(1);
+
+    // --- System card ---
+    auto *card2 = new CardWidget(content);
+    registerCard(card2, 133);
+    auto *c2 = new QVBoxLayout(card2);
+    UiTheme::setResponsiveMargins(c2, 24, 12, 20, 21);
+    c2->setSpacing(0);
+
+    QLabel *title2 = UiTheme::makeLabel(QStringLiteral("System"),
+                                        19, QFont::DemiBold, QStringLiteral("#f0f2f3"), card2);
+    UiTheme::setResponsiveHeight(title2, 26);
+    c2->addWidget(title2);
+    UiTheme::addGap(c2, 4, false, card2);
+
+    auto makeSystemRow = [](const QString &text, ToggleSwitch *&toggleOut,
+                            QWidget *parent) -> QWidget * {
+        auto *row = makeTransparentWidget(parent);
+        UiTheme::setResponsiveHeight(row, 28);
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        QLabel *label = UiTheme::makeLabel(text, 16, QFont::Normal,
+                                           QStringLiteral("#dfe2e5"), row);
+        layout->addWidget(label, 0, Qt::AlignVCenter);
+        layout->addStretch(1);
+        toggleOut = new ToggleSwitch(row);
+        layout->addWidget(toggleOut, 0, Qt::AlignVCenter);
+        return row;
+    };
+
+    c2->addWidget(makeSystemRow(QStringLiteral("Minimize to System tray"),
+                                m_minimizeTrayToggle, card2));
+    m_minimizeTrayToggle->setObjectName(QStringLiteral("minimizeTrayToggle"));
+    UiTheme::addGap(c2, 14, false, card2);
+    c2->addWidget(makeSystemRow(QStringLiteral("Run at startup"),
+                                m_startupToggle, card2));
+    m_startupToggle->setObjectName(QStringLiteral("startupToggle"));
+
+    pageLayout->addWidget(card1);
+    UiTheme::addGap(pageLayout, 28, false, content);
+    pageLayout->addWidget(card2);
+    pageLayout->addStretch(1);
+
+    auto *bottomRow = new QHBoxLayout;
+    bottomRow->setContentsMargins(0, 0, 0, 0);
+    bottomRow->setSpacing(0);
+    bottomRow->addStretch(1);
+
+    auto *cancelButton = UiTheme::makeDialogButton(QStringLiteral("Cancel"), content);
+    cancelButton->setObjectName(QStringLiteral("settingsCancelButton"));
+    UiTheme::setResponsiveSize(cancelButton, 79, 44);
+    connect(cancelButton, &QPushButton::clicked, this, &MainWindow::onSettingsCancelClicked);
+    bottomRow->addWidget(cancelButton);
+    UiTheme::addGap(bottomRow, 24, true, content);
+
+    auto *okButton = new QPushButton(QStringLiteral("OK"), content);
+    okButton->setObjectName(QStringLiteral("settingsOkButton"));
+    UiTheme::styleWhiteDialogButton(okButton);
+    UiTheme::setResponsiveSize(okButton, 60, 44);
+    connect(okButton, &QPushButton::clicked, this, &MainWindow::onSettingsOkClicked);
+    bottomRow->addWidget(okButton);
+
+    pageLayout->addLayout(bottomRow);
+    return page;
+}
+
+void MainWindow::createResizeGrips()
+{
+    m_grips[0] = new ResizeGrip(Qt::TopEdge, Qt::SizeVerCursor, this);
+    m_grips[1] = new ResizeGrip(Qt::BottomEdge, Qt::SizeVerCursor, this);
+    m_grips[2] = new ResizeGrip(Qt::LeftEdge, Qt::SizeHorCursor, this);
+    m_grips[3] = new ResizeGrip(Qt::RightEdge, Qt::SizeHorCursor, this);
+    m_grips[4] = new ResizeGrip(Qt::TopEdge | Qt::LeftEdge, Qt::SizeFDiagCursor, this);
+    m_grips[5] = new ResizeGrip(Qt::TopEdge | Qt::RightEdge, Qt::SizeBDiagCursor, this);
+    m_grips[6] = new ResizeGrip(Qt::BottomEdge | Qt::LeftEdge, Qt::SizeBDiagCursor, this);
+    m_grips[7] = new ResizeGrip(Qt::BottomEdge | Qt::RightEdge, Qt::SizeFDiagCursor, this);
+    for (auto *grip : m_grips) {
+        grip->setAttribute(Qt::WA_TranslucentBackground, true);
+    }
+}
+
+void MainWindow::updateResizeGrips()
+{
+    const int w = width();
+    const int h = height();
+    const qreal s = UiTheme::scale();
+    const int t = qMax(4, qRound(5.0 * s));
+    const int c = qMax(8, qRound(10.0 * s));
+    const bool fullScreen = isMaximized() || isFullScreen();
+
+    for (auto *grip : m_grips) {
+        if (!grip)
+            continue;
+        if (fullScreen)
+            grip->hide();
+        else
+            grip->show();
+    }
+    if (fullScreen)
+        return;
+
+    m_grips[0]->setGeometry(c, 0, w - 2 * c, t);
+    m_grips[1]->setGeometry(c, h - t, w - 2 * c, t);
+    m_grips[2]->setGeometry(0, c, t, h - 2 * c);
+    m_grips[3]->setGeometry(w - t, c, t, h - 2 * c);
+    m_grips[4]->setGeometry(0, 0, c, c);
+    m_grips[5]->setGeometry(w - c, 0, c, c);
+    m_grips[6]->setGeometry(0, h - c, c, c);
+    m_grips[7]->setGeometry(w - c, h - c, c, c);
+    for (auto *grip : m_grips)
+        grip->raise();
+}
+
+void MainWindow::updateMouseImages()
+{
+    if (m_mouseImages.isEmpty())
+        return;
+    if (m_mouseSource.isNull()) {
+        m_mouseSource = QPixmap(QStringLiteral(":/images/assets/mouse-2.png"));
+        if (m_mouseSource.isNull())
+            return;
+        m_mouseBaseSize = m_mouseSource.size().scaled(QSize(242, 486), Qt::KeepAspectRatio);
+    }
+
+    const qreal s = UiTheme::scale();
+    const QSize target(qMax(1, qRound(m_mouseBaseSize.width() * s)),
+                       qMax(1, qRound(m_mouseBaseSize.height() * s)));
+    const QPixmap scaled = m_mouseSource.scaled(target, Qt::KeepAspectRatio,
+                                                 Qt::SmoothTransformation);
+    for (QLabel *label : m_mouseImages) {
+        if (!label)
+            continue;
+        label->setPixmap(scaled);
+        label->setFixedSize(scaled.size());
+    }
+}
+
+void MainWindow::updateResponsiveLayout()
+{
+    if (!m_stack)
+        return;
+    const qreal rawScale = qMin(width() / UiTheme::kReferenceWidth,
+                                height() / UiTheme::kReferenceHeight);
+    const qreal nextScale = qBound(0.68, rawScale, 3.0);
+    const bool scaleChanged = qAbs(nextScale - UiTheme::scale()) > 0.0005;
+    const bool metricsChanged = !m_responsiveInitialized || scaleChanged;
+    const bool showMouse = width() >= 880;
+    const bool mouseChanged = showMouse != m_showMouseColumn;
+
+    if (!metricsChanged && !mouseChanged)
+        return;
+
+    if (metricsChanged) {
+        UiTheme::setScale(nextScale);
+        if (qApp)
+            qApp->setFont(UiTheme::makeFont(14, QFont::Normal));
+
+        UiTheme::refreshResponsive(this);
+        updateMouseImages();
+
+        const QString scrollStyle = scrollBarStyle(qMax(5, UiTheme::px(8)),
+                                                   qMax(16, UiTheme::px(28)),
+                                                   qMax(2, UiTheme::px(4)));
+        for (QScrollArea *scroll : m_pageScrolls)
+            scroll->verticalScrollBar()->setStyleSheet(scrollStyle);
+    }
+
+    if (mouseChanged) {
+        m_showMouseColumn = showMouse;
+        for (QWidget *column : m_mouseColumns) {
+            if (column)
+                column->setVisible(showMouse);
+        }
+    }
+
+    adjustCardHeights();
+    m_responsiveInitialized = true;
+
+    // Some nested layouts recompute their size hints on the next layout pass.
+    // Run one final adjustment after that pass so card contents can never clip.
+    QTimer::singleShot(0, this, &MainWindow::adjustCardHeights);
+}
+
+void MainWindow::adjustCardHeights()
+{
+    if (!m_responsiveInitialized)
+        return;
+    const qreal s = UiTheme::scale();
+    for (const auto &entry : m_cardBases) {
+        CardWidget *card = entry.first;
+        if (!card || !card->layout())
+            continue;
+        activateLayoutTree(card->layout());
+        const int needed = card->layout()->sizeHint().height();
+        // At the reference size keep the exact card geometry. At other scales
+        // leave a tiny margin for rounded nested metrics so content never clips.
+        const int height = qAbs(s - 1.0) < 0.0005
+            ? entry.second
+            : qMax(UiTheme::px(entry.second) + 2, needed + 6);
+        if (card->height() != height)
+            card->setFixedHeight(height);
+    }
+
+    for (QScrollArea *scroll : m_pageScrolls)
+        static_cast<PageScrollArea *>(scroll)->syncContentSize();
+}
+
+// ---------------------------------------------------------------------------
+// Window / navigation helpers
+// ---------------------------------------------------------------------------
+
+void MainWindow::setCurrentPage(int index)
+{
+    if (!m_stack || index < 0 || index >= 3)
+        return;
+    m_stack->setCurrentIndex(index);
+    for (int i = 0; i < 3; ++i) {
+        if (m_nav[i])
+            m_nav[i]->setChecked(i == index);
+    }
+}
+
+int MainWindow::currentPage() const
+{
+    return m_stack ? m_stack->currentIndex() : 0;
+}
+
+void MainWindow::onMaximizeRequested()
+{
+    if (isMaximized())
+        showNormal();
+    else
+        showMaximized();
+    if (m_titleBar)
+        m_titleBar->setMaximized(isMaximized());
+    updateResizeGrips();
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+    if (m_titleBar)
+        m_titleBar->setMaximized(isMaximized());
+    updateResponsiveLayout();
+    updateResizeGrips();
+}
+
+void MainWindow::showEvent(QShowEvent *event)
+{
+    QMainWindow::showEvent(event);
+    if (m_stack)
+        m_stack->setFocus(Qt::OtherFocusReason);
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    saveSettings();
+
+    if (m_tray && m_tray->isVisible()) {
+        hide();
+        event->ignore();
+        if (!m_minimizeHintShown) {
+            m_minimizeHintShown = true;
+            m_tray->showMessage(
+                QString::fromLatin1(kAppTitle),
+                QStringLiteral("Minimized to the system tray. Click the icon to restore."),
+                QSystemTrayIcon::Information, 3000);
+        }
+        return;
+    }
+
+    QMainWindow::closeEvent(event);
+}
+
+// ---------------------------------------------------------------------------
+// Settings / controls
+// ---------------------------------------------------------------------------
+
+void MainWindow::setToggleSilently(ToggleSwitch *toggle, bool checked)
+{
+    if (!toggle)
+        return;
+    const QSignalBlocker blocker(toggle);
+    toggle->setChecked(checked);
+    toggle->setKnobPos(checked ? 1.0 : 0.0);
+}
+
+void MainWindow::loadSettings()
+{
+    applySettingsToUi(m_store.loadDeviceSettings());
+    m_lastKnownBatteryPercent = m_store.lastKnownBatteryPercent();
+
+    QString devPath = m_store.loadPreferences().devicePath;
+    if (devPath.isEmpty())
+        devPath = hardware::findPreferredAttackSharkDevice();
+    if (!devPath.isEmpty()) {
+        m_currentDevicePath = devPath;
+        loadDeviceAndBattery(devPath, false);
+    }
+}
+
+void MainWindow::saveSettings()
+{
+    m_store.saveDeviceSettings(collectSettings());
+}
+
+core::DeviceSettings MainWindow::collectSettings() const
+{
+    core::DeviceSettings settings;
+    settings.colorMode = m_colorCombo->currentIndex();
+    settings.pollingRate = m_pollingCombo->currentIndex();
+    settings.angleSnap = m_angleToggle->isChecked();
+    settings.rippleControl = m_rippleToggle->isChecked();
+    settings.keyResponseMs = m_keyRespSlider->value();
+    settings.sleepMinutes = m_sleepSlider->value();
+    settings.deepSleepMinutes = m_deepSlider->value();
+    for (int i = 0; i < core::DeviceSettings::kDpiStageCount; ++i)
+        settings.dpiStages[i] = m_dpiRows[i]->value();
+    settings.activeStage = m_activeStage;
+    return core::sanitized(settings);
+}
+
+void MainWindow::applySettingsToUi(const core::DeviceSettings &settings)
+{
+    m_colorCombo->setCurrentIndex(settings.colorMode);
+    m_pollingCombo->setCurrentIndex(settings.pollingRate);
+    setToggleSilently(m_angleToggle, settings.angleSnap);
+    setToggleSilently(m_rippleToggle, settings.rippleControl);
+    m_sleepSlider->setValue(settings.sleepMinutes);
+    m_deepSlider->setValue(settings.deepSleepMinutes);
+    m_keyRespSlider->setValue(settings.keyResponseMs);
+    for (int i = 0; i < core::DeviceSettings::kDpiStageCount; ++i)
+        m_dpiRows[i]->setValue(settings.dpiStages[i]);
+    applyDpiSelection(settings.activeStage);
+    updateValueLabels();
+}
+
+void MainWindow::updateValueLabels()
+{
+    if (!m_keyRespValue)
+        return;
+    m_keyRespValue->setText(QString::number(m_keyRespSlider->value()) + QStringLiteral(" ms"));
+    m_angleValue->setText(m_angleToggle->isChecked() ? QStringLiteral("On") : QStringLiteral("Off"));
+    m_rippleValue->setText(m_rippleToggle->isChecked() ? QStringLiteral("On") : QStringLiteral("Off"));
+    m_sleepValue->setText(QString::number(m_sleepSlider->value()) + QStringLiteral(" min"));
+    m_deepValue->setText(QString::number(m_deepSlider->value()) + QStringLiteral(" min"));
+    updateActiveColorLabel();
+}
+
+void MainWindow::updateActiveColorLabel()
+{
+    if (!m_activeColorLabel || !m_colorCombo)
+        return;
+    m_activeColorLabel->setText(QStringLiteral("Active LED Color: ") + m_colorCombo->currentText());
+}
+
+void MainWindow::onColorModeChanged()
+{
+    updateActiveColorLabel();
+}
+
+void MainWindow::applyDpiSelection(int activeStage)
+{
+    m_activeStage = qBound(1, activeStage, 6);
+    for (int i = 0; i < 6; ++i) {
+        if (m_dpiRows[i])
+            m_dpiRows[i]->setSelected((i + 1) == m_activeStage);
+    }
+}
+
+void MainWindow::onDpiRowSelected(int index)
+{
+    if (index < 0 || index >= 6)
+        return;
+    applyDpiSelection(index + 1);
+    showDpiToast(m_dpiRows[index]->value());
+}
+
+void MainWindow::onApplyClicked()
+{
+    if (m_currentDevicePath.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Error"),
+                             QStringLiteral("No device selected. Open Settings to choose a device."));
+        return;
+    }
+
+    const core::DeviceSettings settings = collectSettings();
+    const hardware::ApplyResult result = hardware::applySettings(m_currentDevicePath, settings);
+    if (result != hardware::ApplyResult::Ok) {
+        QMessageBox::warning(this, QStringLiteral("Error"),
+                             QStringLiteral("Failed to apply settings to the device (code %1).")
+                                 .arg(static_cast<int>(result)));
+        return;
+    }
+
+    saveSettings();
+    updateValueLabels();
+    showDpiToast(settings.dpiStages[settings.activeStage - 1]);
+    QMessageBox::information(this, QStringLiteral("Success"),
+                             QStringLiteral("Settings applied to %1.").arg(m_currentDevicePath));
+}
+
+// ---------------------------------------------------------------------------
+// Settings page: devices, profiles, system
+// ---------------------------------------------------------------------------
+
+void MainWindow::populateDevices(bool allDevices, const QString &preferredPath)
+{
+    if (!m_deviceCombo)
+        return;
+    QString wanted = preferredPath;
+    if (wanted.isEmpty())
+        wanted = m_currentDevicePath;
+
+    m_devices = hardware::enumerateInputDevices(allDevices);
+
+    const QSignalBlocker blocker(m_deviceCombo);
+    m_deviceCombo->clear();
+    int select = -1;
+    for (int i = 0; i < m_devices.size(); ++i) {
+        const hardware::InputDeviceInfo &device = m_devices[i];
+        m_deviceCombo->addItem(QStringLiteral("%1 (%2)").arg(device.name, device.devnode));
+        if (device.devnode == wanted)
+            select = i;
+    }
+    if (select < 0 && !m_devices.isEmpty())
+        select = 0;
+    m_deviceCombo->setCurrentIndex(select);
+}
+
+QString MainWindow::selectedDevicePath() const
+{
+    if (!m_deviceCombo)
+        return {};
+    const int index = m_deviceCombo->currentIndex();
+    if (index < 0 || index >= m_devices.size())
+        return {};
+    return m_devices[index].devnode;
+}
+
+void MainWindow::refreshSettingsPageFromStorage()
+{
+    const core::AppPreferences preferences = m_store.loadPreferences();
+    QString savedPath = preferences.devicePath;
+    if (savedPath.isEmpty())
+        savedPath = m_currentDevicePath;
+
+    setToggleSilently(m_showAllToggle, preferences.allDevices);
+    setToggleSilently(m_minimizeTrayToggle, preferences.minimizeToTray);
+    setToggleSilently(m_startupToggle, system::isAutostartEnabled());
+    populateDevices(preferences.allDevices, savedPath);
+    if (m_profileCombo)
+        m_profileCombo->setCurrentIndex(0);
+}
+
+void MainWindow::onShowAllToggled(bool checked)
+{
+    QString preferred = selectedDevicePath();
+    if (preferred.isEmpty())
+        preferred = m_currentDevicePath;
+    populateDevices(checked, preferred);
+}
+
+void MainWindow::onRefreshDevicesClicked()
+{
+    QString preferred = selectedDevicePath();
+    if (preferred.isEmpty())
+        preferred = m_currentDevicePath;
+    populateDevices(m_showAllToggle->isChecked(), preferred);
+}
+
+void MainWindow::onApplyProfileClicked()
+{
+    const core::BuiltInProfile *profile =
+        core::findBuiltInProfile(m_profileCombo ? m_profileCombo->currentText() : QString());
+    if (!profile)
+        profile = core::findBuiltInProfile(QStringLiteral("Default"));
+
+    QString devicePath = selectedDevicePath();
+    if (devicePath.isEmpty())
+        devicePath = m_currentDevicePath;
+    if (devicePath.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Error"),
+                             QStringLiteral("No device selected."));
+        return;
+    }
+
+    const core::DeviceSettings updated = core::applyProfile(collectSettings(), *profile);
+    const hardware::ApplyResult result = hardware::applySettings(devicePath, updated);
+    if (result != hardware::ApplyResult::Ok) {
+        QMessageBox::warning(this, QStringLiteral("Error"),
+                             QStringLiteral("Failed to apply profile (code %1).")
+                                 .arg(static_cast<int>(result)));
+        return;
+    }
+
+    m_store.saveDeviceSettings(updated);
+    applySettingsToUi(updated);
+
+    QMessageBox::information(this, QStringLiteral("Success"),
+                             QStringLiteral("Profile \"%1\" applied to %2.")
+                                 .arg(profile->name, devicePath));
+}
+
+void MainWindow::onSettingsOkClicked()
+{
+    const QString chosen = selectedDevicePath();
+    core::AppPreferences preferences = m_store.loadPreferences();
+    if (!chosen.isEmpty())
+        preferences.devicePath = chosen;
+    preferences.allDevices = m_showAllToggle->isChecked();
+    preferences.minimizeToTray = m_minimizeTrayToggle->isChecked();
+    m_store.savePreferences(preferences);
+
+    system::setAutostartEnabled(m_startupToggle->isChecked());
+    setTrayEnabled(preferences.minimizeToTray);
+    saveSettings();
+
+    if (!chosen.isEmpty() && chosen != m_currentDevicePath) {
+        m_currentDevicePath = chosen;
+        loadDeviceAndBattery(chosen, false);
+    }
+}
+
+void MainWindow::onSettingsCancelClicked()
+{
+    refreshSettingsPageFromStorage();
+}
+
+// ---------------------------------------------------------------------------
+// Device / battery
+// ---------------------------------------------------------------------------
+
+void MainWindow::loadDeviceAndBattery(const QString &devicePath, bool quiet)
+{
+    m_currentDevicePath = devicePath;
+    m_batteryRefreshQuiet = quiet;
+
+    if (!quiet && m_titleBar)
+        m_titleBar->setBatteryText(QStringLiteral("Reading battery\u2026"));
+
+    if (!m_batteryRefreshTimer) {
+        m_batteryRefreshTimer = new QTimer(this);
+        m_batteryRefreshTimer->setInterval(60000);
+        connect(m_batteryRefreshTimer, &QTimer::timeout, this, [this]() {
+            if (!m_currentDevicePath.isEmpty())
+                loadDeviceAndBattery(m_currentDevicePath, true);
+        });
+    }
+    m_batteryRefreshTimer->start();
+
+    if (m_batteryWatcher) {
+        m_batteryWatcher->cancel();
+        m_batteryWatcher->waitForFinished();
+        m_batteryWatcher->deleteLater();
+        m_batteryWatcher = nullptr;
+    }
+
+    m_batteryWatcher = new QFutureWatcher<hardware::protocol::BatteryReading>(this);
+    connect(m_batteryWatcher, &QFutureWatcher<hardware::protocol::BatteryReading>::finished,
+            this, &MainWindow::onBatteryReady);
+    m_batteryWatcher->setFuture(QtConcurrent::run([devicePath]() {
+        return hardware::readBattery(devicePath);
+    }));
+}
+
+void MainWindow::onBatteryReady()
+{
+    if (!m_batteryWatcher)
+        return;
+
+    const hardware::protocol::BatteryReading battery = m_batteryWatcher->result();
+    const bool quiet = m_batteryRefreshQuiet;
+    m_batteryWatcher->deleteLater();
+    m_batteryWatcher = nullptr;
+
+    if (!battery.available) {
+        // Keep the last known reading during background refreshes when the
+        // mouse is asleep or briefly unreachable.
+        if (quiet)
+            return;
+        if (m_titleBar) {
+            m_titleBar->setBatteryText(QStringLiteral("Battery Info unavailable"));
+            m_titleBar->setBatteryTooltip(QString());
+        }
+        return;
+    }
+
+    if (battery.charging) {
+        if (battery.percent >= 0) {
+            const QString text = QStringLiteral("Charging: %1%").arg(battery.percent);
+            if (m_titleBar) {
+                m_titleBar->setBatteryText(text);
+                m_titleBar->setBatteryTooltip(text);
+            }
+            m_lastKnownBatteryPercent = battery.percent;
+            m_store.setLastKnownBatteryPercent(battery.percent);
+        } else if (m_titleBar) {
+            m_titleBar->setBatteryText(QStringLiteral("Charging via USB"));
+            if (m_lastKnownBatteryPercent >= 0) {
+                m_titleBar->setBatteryTooltip(
+                    QStringLiteral("Last known battery: %1%").arg(m_lastKnownBatteryPercent));
+            } else {
+                m_titleBar->setBatteryTooltip(
+                    QStringLiteral("Battery percentage is not reported while charging via USB"));
+            }
+        }
+        return;
+    }
+
+    const QString text = QStringLiteral("Battery: %1%").arg(qMax(0, battery.percent));
+    if (m_titleBar) {
+        m_titleBar->setBatteryText(text);
+        m_titleBar->setBatteryTooltip(text);
+    }
+    m_lastKnownBatteryPercent = battery.percent;
+    m_store.setLastKnownBatteryPercent(battery.percent);
+}
+
+// ---------------------------------------------------------------------------
+// System tray
+// ---------------------------------------------------------------------------
+
+void MainWindow::setupSystemTray()
+{
+    if (m_tray)
+        return;
+    if (!QSystemTrayIcon::isSystemTrayAvailable())
+        return;
+
+    m_trayMenu = new QMenu(this);
+    QAction *showAction = m_trayMenu->addAction(QStringLiteral("Show / Hide"));
+    QAction *quitAction = m_trayMenu->addAction(QStringLiteral("Quit"));
+
+    connect(showAction, &QAction::triggered, this, &MainWindow::onShowHideTriggered);
+    connect(quitAction, &QAction::triggered, this, &MainWindow::onQuitTriggered);
+
+    m_tray = new QSystemTrayIcon(this);
+    m_tray->setIcon(QIcon(QStringLiteral(":/images/assets/mouse.png")));
+    m_tray->setToolTip(QString::fromLatin1(kAppTitle));
+    m_tray->setContextMenu(m_trayMenu);
+    connect(m_tray, &QSystemTrayIcon::activated, this, &MainWindow::onTrayActivated);
+    m_tray->show();
+}
+
+void MainWindow::setTrayEnabled(bool enabled)
+{
+    if (enabled) {
+        if (!m_tray)
+            setupSystemTray();
+        return;
+    }
+    if (m_tray) {
+        m_tray->hide();
+        delete m_tray;
+        m_tray = nullptr;
+    }
+    if (m_trayMenu) {
+        delete m_trayMenu;
+        m_trayMenu = nullptr;
+    }
+}
+
+void MainWindow::onTrayActivated(QSystemTrayIcon::ActivationReason reason)
+{
+    if (reason == QSystemTrayIcon::Trigger ||
+        reason == QSystemTrayIcon::DoubleClick) {
+        onShowHideTriggered();
+    }
+}
+
+void MainWindow::onShowHideTriggered()
+{
+    if (isHidden() || isMinimized())
+        showNormal();
+    else
+        hide();
+}
+
+void MainWindow::onQuitTriggered()
+{
+    if (m_tray)
+        m_tray->hide();
+    QApplication::quit();
+}
+
+// ---------------------------------------------------------------------------
+// DPI toast (existing feedback feature)
+// ---------------------------------------------------------------------------
+
+void MainWindow::showDpiToast(int dpi)
+{
+    if (!m_dpiToast) {
+        m_dpiToast = new QLabel(nullptr);
+        m_dpiToast->setWindowFlags(Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint);
+        m_dpiToast->setStyleSheet(
+            QStringLiteral("QLabel{background-color:#1e2022;color:#f2f4f5;"
+                           "border:1px solid #3a3d40;border-radius:8px;"
+                           "padding:10px 18px;font-family:'Open Sans';"
+                           "font-size:14px;font-weight:600;}"));
+        m_dpiToast->setAlignment(Qt::AlignCenter);
+    }
+    m_dpiToast->setText(QStringLiteral("DPI: %1").arg(dpi));
+    m_dpiToast->adjustSize();
+
+    if (QScreen *scr = screen()) {
+        const QRect geo = scr->availableGeometry();
+        m_dpiToast->move(geo.right() - m_dpiToast->width() - 24,
+                         geo.bottom() - m_dpiToast->height() - 24);
+    }
+    m_dpiToast->show();
+    m_dpiToast->raise();
+
+    if (!m_dpiToastTimer) {
+        m_dpiToastTimer = new QTimer(this);
+        m_dpiToastTimer->setSingleShot(true);
+        connect(m_dpiToastTimer, &QTimer::timeout, this, [this]() {
+            if (m_dpiToast)
+                m_dpiToast->hide();
+        });
+    }
+    m_dpiToastTimer->start(2500);
+}
+
+} // namespace r1::ui

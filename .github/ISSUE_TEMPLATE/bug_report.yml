@@ -1,0 +1,84 @@
+name: Bug report
+description: Report a reproducible problem with the application, device communication or build
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. Please remove personal information, credentials and unrelated device data from logs before submitting.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What went wrong?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the exact actions that trigger the problem.
+      placeholder: |
+        1. Open the application
+        2. Select ...
+        3. Click ...
+        4. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution
+      placeholder: Arch Linux, CachyOS, Debian, ...
+    validations:
+      required: true
+  - type: input
+    id: session
+    attributes:
+      label: Desktop session
+      placeholder: KDE Plasma 6 on Wayland, GNOME on X11, ...
+    validations:
+      required: true
+  - type: input
+    id: qt
+    attributes:
+      label: Qt version
+      placeholder: Qt 6.8.0
+    validations:
+      required: false
+  - type: input
+    id: mouse
+    attributes:
+      label: Mouse model and connection
+      placeholder: Attack Shark R1 — 2.4G wireless / USB cable
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output
+      description: Paste terminal output or application logs after removing private information.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues before opening this report.
+          required: true
+        - label: I removed personal information, credentials and unrelated device data from this report.
+          required: true

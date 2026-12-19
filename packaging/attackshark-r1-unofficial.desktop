@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Attack Shark R1 Unofficial
+Comment=Unofficial native control panel for the Attack Shark R1 gaming mouse
+Exec=attackshark-r1-unofficial
+Icon=attackshark-r1-unofficial
+Terminal=false
+Categories=Settings;
+Keywords=mouse;dpi;polling;battery;gaming;
+StartupNotify=true

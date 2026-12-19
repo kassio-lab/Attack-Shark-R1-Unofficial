@@ -1,0 +1,271 @@
+<p align="center">
+  <img src="docs/art.jpeg" alt="Attack Shark R1 Unofficial — Linux configuration utility for the Attack Shark R1 gaming mouse" width="100%">
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.pt-BR.md">Português (Brasil)</a>
+</p>
+
+# Attack Shark R1 Unofficial
+
+> A lightweight Linux configuration utility for the Attack Shark R1 gaming mouse.
+
+**Attack Shark R1 Unofficial** is an independent desktop application for configuring and monitoring the Attack Shark R1 on Linux. It provides a dark, responsive Qt interface for device settings, DPI stages, power management, lighting, battery status and system integration, communicating directly with the mouse over USB.
+
+The current codebase is an independent implementation organized around dedicated core, hardware, application and UI layers. Protocol behavior was validated against the physical device and informed by publicly available reverse-engineering documentation. See [docs/PROVENANCE.md](docs/PROVENANCE.md) for the full provenance audit and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module design.
+
+> **Unofficial project.** This project is independent and community-driven. It is not affiliated with, endorsed by, sponsored by, or otherwise associated with Attack Shark, Guangzhou Shijunxingcheng Electronics Technology Co., Ltd., or PixArt Imaging Inc. Product names and trademarks belong to their respective owners.
+
+## Features
+
+### Device and battery
+- Discovers Attack Shark devices by USB vendor ID (`0x1d57`), including wireless (`fa60`), wired (`fa61`) and the older wired ID (`fa55`).
+- Prefers the wired interface when the cable is connected and offers manual device selection, refresh and **Show All**.
+- Decodes Attack Shark R1/X6 battery frames (`03 10 40`, `03 10 60`) and the X11 frame format (`03 55 40 01`).
+- Shows battery percentage in the title bar and refreshes it in the background every 60 seconds.
+- Reports wired charging as **Charging via USB**; the cable interface does not expose a battery percentage, so the last known value is kept in the tooltip.
+
+### Performance
+- Polling rate: 125 Hz, 250 Hz, 500 Hz and 1000 Hz.
+- Key response time: 4–50 ms in 2 ms steps.
+- Angle Snap and Ripple Control toggles.
+- Six editable DPI stages (50–22000 DPI), selectable active stage and on-screen DPI feedback.
+
+### Power and lighting
+- Sleep timer (1–30 minutes) and deep sleep timer (1–40 minutes).
+- LED modes: Disabled, Breathing, Neon and Color Breathing.
+- Displays the currently selected LED mode.
+
+### Settings and system integration
+- Device selection, refresh and **Show All**.
+- Built-in profiles: **Default**, **Efficiency**, **Workstation** and **Performance**.
+- **Minimize to System Tray** with Show/Hide and Quit actions.
+- **Run at startup** through an XDG autostart entry.
+- Staged settings with **Cancel** / **OK**.
+- Single-instance behavior: launching the app again focuses the existing window.
+- Headless helper `attackshark-r1-unofficial-apply` for re-applying saved settings without the GUI.
+
+### Interface
+- Custom dark frameless window with a native title bar and edge/corner resizing.
+- Three pages: **Performance**, **Power & LED** and **Settings**.
+- Responsive layout scaling typography, icons, controls, cards, margins and spacing from compact windows (minimum 640×440) up to 4K/fullscreen. Vertical scrolling appears only when needed.
+- English UI.
+
+## Interface
+
+<p align="center">
+  <img src="docs/screenshots/performance.png" alt="Attack Shark R1 Unofficial Performance page at the 1336×754 reference size" width="100%">
+</p>
+
+<p align="center"><em>Performance page at the 1336×754 reference size.</em></p>
+
+## Technologies
+
+- **C++17**
+- **Qt Widgets**, with Qt Network for single-instance IPC and Qt Concurrent for background battery reads
+- **CMake** 3.16+
+- **libudev** for input-device discovery
+- **libusb-1.0** for USB control and interrupt transfers
+
+## Requirements
+
+- Linux desktop session (X11 or Wayland; tray integration requires a desktop environment with system-tray / StatusNotifier support).
+- A C++17 compiler, CMake 3.16 or newer and `pkg-config`.
+- Qt Widgets, Qt Network and Qt Concurrent development packages. The build files support Qt 5 and Qt 6; this branch is developed and validated with Qt 6.
+- `libudev` and `libusb-1.0` development packages.
+- Permission to access the mouse USB interface. The installer ships a udev rule (`packaging/99-attackshark-r1.rules`) that grants the active seat access through `uaccess`; see [USB permissions](#usb-permissions).
+
+On Arch Linux / CachyOS, the packages used for development are:
+
+```sh
+sudo pacman -S --needed cmake base-devel pkg-config qt6-base libusb systemd-libs
+```
+
+On other distributions, install the equivalent Qt development packages, CMake, `pkg-config`, libudev and libusb-1.0 development packages.
+
+## Installation
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+sudo cmake --install build
+```
+
+This installs:
+
+- `attackshark-r1-unofficial` — GUI application
+- `attackshark-r1-unofficial-apply` — headless settings helper
+- `attackshark-r1-unofficial.desktop` — desktop entry
+- `attackshark-r1-unofficial.png` — application icon
+- `99-attackshark-r1.rules` — udev rule for non-root USB access
+
+into `/usr/local` by default. The udev rule is only installed when the prefix is
+`/usr` (the default for distribution packaging); pass
+`-DR1_INSTALL_UDEV_RULES=ON` to force it, or `=OFF` to skip it. After installing
+or removing the rule, reload udev:
+
+```sh
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+For a per-user install that needs no root at all:
+
+```sh
+cmake -B build -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build build -j$(nproc)
+cmake --install build
+```
+
+This installs `~/.local/bin/attackshark-r1-unofficial` and its launcher entry
+into `~/.local/share/applications`; the udev rule is skipped because udev does
+not read per-user directories.
+
+To remove the installed files again:
+
+```sh
+sudo cmake --build build --target uninstall
+```
+
+### USB permissions
+
+The application talks to the mouse through libusb and needs write access to the
+USB device node. `packaging/99-attackshark-r1.rules` grants that access to the
+locally logged-in user with `TAG+="uaccess"` (rather than the broader
+`MODE="0666"`), covering the wireless dongle (`1d57:fa60`), the wired cable
+(`1d57:fa61`) and the older wired ID (`1d57:fa55`).
+
+The rule is installed to `<prefix>/lib/udev/rules.d`. If you install to
+`/usr/local`, the file lands in `/usr/local/lib/udev/rules.d`, which udev reads
+natively. For a fully portable setup you can also copy it to
+`/etc/udev/rules.d` and reload udev. The application does not need to run as
+root once the rule is active; when started through `sudo`/`pkexec` it drops back
+to the desktop user before opening the window.
+
+## Usage
+
+Launch **Attack Shark R1 Unofficial** from the application menu or run:
+
+```sh
+attackshark-r1-unofficial
+```
+
+- **Performance**: choose polling rate, key response time, Angle Snap, Ripple Control and DPI values. Click a DPI stage to make it active. Press **Apply** to send the settings to the mouse.
+- **Power & LED**: adjust sleep and deep sleep timers and select the LED mode. Press **Apply** to send them to the mouse.
+- **Settings**: choose the device, optionally enable **Show All**, apply a profile, and toggle **Minimize to System Tray** or **Run at startup**. Use **Cancel** to discard staged changes or **OK** to save them. The profile **Apply** button applies the selected preset immediately.
+
+Settings are stored with Qt `QSettings` in:
+
+```text
+~/.config/AttackSharkR1Unofficial/app.conf
+```
+
+When **Run at startup** is enabled, the app writes:
+
+```text
+~/.config/autostart/attackshark-r1-unofficial.desktop
+```
+
+To re-apply the saved settings without opening the GUI:
+
+```sh
+attackshark-r1-unofficial-apply
+```
+
+The helper waits briefly for the mouse to appear and exits with a non-zero code if the device is not found or the settings cannot be applied.
+
+## Project structure
+
+```text
+.
+├── src/
+│   ├── app/              # Desktop session, theme and single-instance handling
+│   ├── core/             # Settings model, profiles, persistence and system integration
+│   ├── hardware/         # Device discovery, USB transport, protocol and controller
+│   ├── ui/               # Main window, pages and custom-painted widgets
+│   ├── cli/              # Headless settings helper
+│   └── main.cpp          # GUI entry point
+├── tests/                # Unit, UI and physical-hardware tests
+├── docs/                 # Architecture, provenance, artwork and screenshots
+├── assets/               # Qt resource assets
+├── packaging/            # Desktop entry and icon
+├── CMakeLists.txt
+├── CONTRIBUTING.md
+├── CHANGELOG.md
+├── CODE_OF_CONDUCT.md
+├── SECURITY.md
+├── LICENSE
+├── README.md
+└── README.pt-BR.md
+```
+
+## Testing
+
+The project includes automated tests that do not require hardware, plus a clearly separated hardware probe.
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build -j$(nproc)
+ctest --test-dir build --output-on-failure
+```
+
+- `r1.protocol` validates report encoding, the DPI codec, battery-frame decoding and error paths.
+- `r1.settings` validates clamping, profiles, QSettings persistence and autostart integration.
+- `r1.ui` exercises the Qt interface offscreen, including controls, staged settings, startup integration and responsive layout invariants.
+- `r1.hardware.probe` uses the real libudev/libusb backends. It is marked with the `hardware` label, requires a physical Attack Shark mouse, and is skipped by CTest when no device is present.
+
+To exercise the real write path manually:
+
+```sh
+./build/tests/r1_hardware_probe --apply
+```
+
+This applies the currently saved settings to the detected device. The probe does not simulate USB communication; protocol-only tests operate on byte buffers and do not claim to represent a hardware session.
+
+## Development status
+
+**Pre-release / early development.** The current release is [`v0.1.0-alpha.1`](https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.1), the first public pre-release of the independent implementation. Interfaces, protocol handling and behavior may still change before 1.0. Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
+
+## Known limitations
+
+- Profiles can be applied, but cannot be saved, loaded or edited yet.
+- Macro support is not implemented.
+- In wired USB mode the mouse does not report a battery percentage; the UI shows **Charging via USB** and keeps the last known percentage in the tooltip.
+- Battery telemetry depends on receiver frames; while the mouse is asleep or idle, the title bar may report **Battery Info unavailable** until a valid frame is received.
+- The application UI is currently available in English only.
+- No distribution packages (AUR, `.deb`, etc.) are provided yet; the repository does ship a udev rule for USB access.
+- The project targets the Attack Shark R1. Some protocol paths also recognize X11/X6 battery frames and the older wired ID, but those devices are not the primary target and may have untested differences.
+- CI runs the build and test suite on Ubuntu; hardware tests remain local. See [`.github/workflows/build.yml`](.github/workflows/build.yml).
+- The MIT license covers the source code, documentation and original artwork in this repository. See [docs/PROVENANCE.md](docs/PROVENANCE.md) for the provenance audit.
+
+## Roadmap
+
+- Add saving/loading and editing of custom profiles.
+- Evaluate macro support within the limits of the documented protocol.
+- Provide distribution packaging for common distributions (Arch/AUR, Debian, Fedora).
+- Expand validated hardware coverage across compatible Attack Shark models.
+
+Roadmap items are intentions, not commitments or current features.
+
+## Contributing
+
+Contributions, bug reports and hardware test reports are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+
+## Credits and references
+
+- Protocol behavior was cross-checked against public reverse-engineering references:
+  - [4mrco/attack-shark-r1-rs](https://github.com/4mrco/attack-shark-r1-rs)
+  - [HarukaYamamoto0/attack-shark-x11-driver](https://github.com/HarukaYamamoto0/attack-shark-x11-driver/)
+- File-by-file provenance is documented in [docs/PROVENANCE.md](docs/PROVENANCE.md), and the independent history is explained in [docs/HISTORY.md](docs/HISTORY.md).
+- What was verified on physical hardware, and what remains pending, is recorded in [docs/HARDWARE-VALIDATION.md](docs/HARDWARE-VALIDATION.md).
+- README hero artwork generated with Gemini and provided by the project maintainer.
+- The current interface icons are custom-painted in `src/ui/widgets.cpp`.
+- All bundled artwork is original to this project; see the provenance audit for details.
+
+## License
+
+The source code, documentation and image assets in this repository are released under the [MIT License](LICENSE).
+
+The MIT license covers the source code, documentation and image assets in this repository. It does not claim ownership of third-party libraries (Qt, libudev, libusb) or of protocol facts referenced for hardware interoperability. See [NOTICE](NOTICE) for the exact scope, trademark and third-party research notes.
