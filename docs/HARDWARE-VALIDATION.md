@@ -52,10 +52,10 @@ the physical mouse. Those observations are listed separately as pending.
 | Sleep timer | Read-back matched `1 min` (default), `2 min` and `30 min` (boundary test) in `0x05[9]` | Actual sleep timing not observed | `PARCIAL` |
 | Deep sleep timer | Read-back matched `5 min` (default), `35 min` and `40 min` (boundary test) in `0x05[4..5]` | Actual deep-sleep timing not observed | `PARCIAL` |
 | LED / lighting modes | All four modes were written and read back on hardware: `Disabled` (`0x00`), `Breathing` (`0x20`), `Neon` (`0x30`) and `Color Breathing` (`0x40`) | Physical LED state/colour not observed | `PARCIAL` |
-| Full settings Apply + read-back verification | New path sends `0x0C` sync preamble + `0x04` + `0x05` + `0x06`, waits for ACK on each, then verifies all three reports through `0xA0`. Five different configurations were applied with `rc=0` in ~1.7–1.9 s each and every field matched an independent read-back, including the user's restored original config | Persistence across a real power cycle (unplug/power-off) not tested | `PARCIAL` |
+| Full settings Apply + read-back verification | New path sends `0x0C` sync preamble + `0x04` + `0x05` + `0x06`, waits for ACK on each, then verifies all three reports through `0xA0`. Six configurations were applied with `rc=0` in ~1.7–1.9 s each, every field matched an independent read-back, and the GUI Apply click-through succeeded five times in a row with the firmware read-back matching what the GUI selected | Persistence across a real power cycle (unplug/power-off) not tested | `PARCIAL` |
 | Failure handling: reject / ACK timeout | Firmware reject packet observed on hardware; ACK timeout observed through the helper (`rc=1`, result `-7`) when the mouse stopped responding; all result codes have human-readable messages | Read-back-mismatch path (`VerificationFailed`) is unit-tested only; not triggered on hardware | `PARCIAL` |
-| Profiles (`Default`, `Efficiency`, `Workstation`, `Performance`) | Profile overlay logic unit-tested; profile Apply goes through the same verified `applySettings` path and saves only after `Ok`. The equivalent settings were applied by the helper on hardware | The GUI profile button itself was not clicked on a live desktop in this revision | `PARCIAL` |
-| Concurrent access (GUI + helper, cross-process lock) | In-process mutex, pending-writer priority for battery reads and the `flock` lock file remain in place. Re-measured after the async change: with another process holding the lock, the helper returned `-4` (DeviceBusy) with the clear message after ~9.1 s instead of a transfer error | The GUI apply worker is confirmed on hardware not to block the window (146 event-loop ticks during a pending apply), but a click-through while another tool holds the lock was not performed | `PARCIAL` |
+| Profiles (`Default`, `Efficiency`, `Workstation`, `Performance`) | Profile overlay logic unit-tested; profile Apply goes through the same verified `applySettings` path used by the verified GUI Apply click-through and saves only after `Ok` | The profile button itself was not clicked on a live desktop in this revision; the shared apply path is hardware-verified | `PARCIAL` |
+| Concurrent access (GUI + helper, cross-process lock) | In-process mutex, pending-writer priority for battery reads and the `flock` lock file remain in place. Re-measured after the async change: with another process holding the lock, the helper returned `-4` (DeviceBusy) with the clear message after ~9.1 s instead of a transfer error | The GUI apply worker is confirmed on hardware both not to block the window (146 event-loop ticks) and to complete the apply successfully; a click-through while another tool holds the lock was not performed | `PARCIAL` |
 | Wired USB mode (`1d57:fa61` / `1d57:fa55`) | Report formats and retry rules are covered by unit tests | No wired device available to connect | `NÃO VALIDADA` |
 | Battery percentage, charging and discharge | Earlier revision observed live frames at 100% (decoded, persisted and displayed). During this audit the mouse was often idle/asleep and delivered no battery frames | Charging transition and discharge below 100% not observed | `PARCIAL` |
 | Power-cycle persistence (unplug receiver/mouse or power off) | State survives closing the USB session and `libusb_reset_device` | Real power loss not tested | `NÃO VALIDADA` |
@@ -376,10 +376,39 @@ session, (b) the window thread keeps processing events (146 timer ticks during
 the ~2.9 s apply) instead of freezing, (c) the specific ACK-timeout message is
 shown, and (d) a failed apply does **not** persist the attempted value.
 
-A success-path click-through (mouse awake, dialog "Success", file updated) was
-not captured yet: the receiver kept going idle between runs during this audit.
-It shares the same code path, and the identical settings were applied
-successfully through the helper; see the pending-procedure section.
+With the mouse awake the same harness reported the success path five times in a
+row:
+
+```text
+dialog: Success | Settings applied to /dev/input/mouse0.   RESULT: PASS
+dialog: Success | Settings applied to /dev/input/mouse0.   RESULT: PASS
+dialog: Success | Settings applied to /dev/input/mouse0.   RESULT: PASS
+dialog: Success | Settings applied to /dev/input/mouse0.   RESULT: PASS
+dialog: Success | Settings applied to /dev/input/mouse0.   RESULT: PASS
+```
+
+The settings file was updated to `pollingRate=1` (250 Hz) only on success, and
+an independent `0xA0` read-back afterwards matched the configuration the GUI had
+just applied:
+
+```text
+04 38 01 01 01 3f 20 20 0e 15 2f 41 67 bc ...
+05 0f 01 30 01 c8 00 00 ff 06 03 02 01 00 00
+06 09 01 04 fb 00 00 00 00
+```
+
+Angle Snap and Ripple Control on, DPI `600, 900, 2000, 2800, 4400, 16000` with
+active stage 4, Neon lighting, sleep 3 min, deep sleep 12 min, key response
+6 ms and 250 Hz — exactly what the harness had selected.
+
+Note on the very first "awake" attempt: it was answered with
+`AcknowledgmentTimeout`. The receiver had just been woken physically and was
+draining buffered `03 10 40 01 0a` battery frames, so it did not commit the
+first write. Repeating the identical apply immediately afterwards succeeded,
+and five consecutive GUI runs then passed. This is a wake-up transient of the
+radio, not a protocol error — the retry/verification path reports it as a clear
+timeout and leaves the stored configuration untouched instead of pretending
+success.
 
 ### UI behaviour checked without the mouse
 
@@ -389,11 +418,13 @@ and Xwayland produced identical output):
 - **No device connected** — the device selector shows "No Attack Shark device
   found" in muted grey with no chevron, instead of a blank field, and the title
   bar reports **Battery Info unavailable** with an explanatory tooltip.
-- **Apply in flight** — the ACK/read-back session now takes ~1.7–1.9 s on
-  hardware (three acknowledged writes plus three `0xA0` read-backs). The
-  click-through harness above measured the Apply button disabled for the whole
-  session while the window thread kept running. Offscreen UI tests cover the
-  controls, staged settings and responsive layout.
+- **Apply in flight** — the ACK/read-back session takes ~1.7–2.9 s on hardware
+  (four acknowledged writes plus three `0xA0` read-backs, plus retries when the
+  radio is waking). The click-through harness above measured the Apply button
+  disabled for the whole session while the window thread kept running, and the
+  same button click completed successfully five times with the settings saved
+  and the firmware read-back matching. Offscreen UI tests cover the controls,
+  staged settings and responsive layout.
 - **Button captions at every supported size** — 640×440 through 1920×1080: no
   caption is clipped, including "Cancel" on the Settings page. This is enforced
   by `r1.ui`.
@@ -512,19 +543,6 @@ Connect a wired `1d57:fa61` (or legacy `1d57:fa55`) device and run
 `./build/tests/r1_hardware_probe --apply` with temporary settings. Confirm
 `ApplyResult::Ok`, `0xA0` read-back matching, and the wired report lengths
 (`0x04` 52 bytes, `0x05` 13 bytes, `0x06` 9 bytes, `0x0C` 6 bytes).
-
-### GUI Apply success click-through
-
-1. Wake the mouse and open the GUI on a desktop with the receiver connected.
-2. Change polling rate to 250 Hz, Angle Snap, Ripple Control, an LED mode and a
-   DPI stage; press **Apply**.
-3. Confirm the Apply buttons disable for the ~2 s session, the window still
-   repaints/moves, the "Settings applied to …" dialog appears, and
-   `~/.config/AttackSharkR1Unofficial/app.conf` now holds the new values.
-4. Read the firmware state back through Report `0xA0` (for example with the
-   diagnostic `r1ctl state`) and confirm it matches.
-5. Repeat with a sleeping mouse: the ACK-timeout error must appear and the
-   config file must remain unchanged.
 
 ### Deliberate radio drop
 
