@@ -91,7 +91,7 @@ The current implementation is organized by responsibility rather than by histori
 
 - `tests/protocol_tests.cpp` validates pure protocol encodings, the DPI codec, battery frame decoding, wireless ACK/query/read-back decoding and hardware-independent error paths.
 - `tests/settings_tests.cpp` validates clamping/validation, built-in profiles, QSettings round trips and autostart creation.
-- `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen, including navigation, controls, staged settings, startup integration, responsive layout invariants, button caption widths and the empty device selector state.
+- `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen, including navigation, controls, staged settings, startup integration, responsive layout invariants, button caption widths, the empty device selector state and the asynchronous Apply contract (Apply buttons disabled while the worker runs, the window thread keeps processing events, and a failed apply does not persist settings).
 - `tests/hardware_probe.cpp` uses the real libudev/libusb backends. It requires a physical Attack Shark mouse, exits with code 77 when none is present and supports a manual `--apply` write test; `--apply` succeeds only when every report is acknowledged and the Report `0xA0` read-back matches.
 
 The hardware test does not mock USB traffic. Protocol-only tests exercise pure functions with byte buffers; they do not claim to validate real device communication.

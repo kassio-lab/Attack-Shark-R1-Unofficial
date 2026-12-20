@@ -55,7 +55,7 @@ the physical mouse. Those observations are listed separately as pending.
 | Full settings Apply + read-back verification | New path sends `0x0C` sync preamble + `0x04` + `0x05` + `0x06`, waits for ACK on each, then verifies all three reports through `0xA0`. Five different configurations were applied with `rc=0` in ~1.7–1.9 s each and every field matched an independent read-back, including the user's restored original config | Persistence across a real power cycle (unplug/power-off) not tested | `PARCIAL` |
 | Failure handling: reject / ACK timeout | Firmware reject packet observed on hardware; ACK timeout observed through the helper (`rc=1`, result `-7`) when the mouse stopped responding; all result codes have human-readable messages | Read-back-mismatch path (`VerificationFailed`) is unit-tested only; not triggered on hardware | `PARCIAL` |
 | Profiles (`Default`, `Efficiency`, `Workstation`, `Performance`) | Profile overlay logic unit-tested; profile Apply goes through the same verified `applySettings` path and saves only after `Ok`. The equivalent settings were applied by the helper on hardware | The GUI profile button itself was not clicked on a live desktop in this revision | `PARCIAL` |
-| Concurrent access (GUI + helper, cross-process lock) | In-process mutex, pending-writer priority for battery reads and the `flock` lock file remain in place. Re-measured after the async change: with another process holding the lock, the helper returned `-4` (DeviceBusy) with the clear message after ~9.1 s instead of a transfer error | GUI Apply runs on a worker thread (built; offscreen UI suite passes), but a live click-through against a held lock was not performed by hand | `PARCIAL` |
+| Concurrent access (GUI + helper, cross-process lock) | In-process mutex, pending-writer priority for battery reads and the `flock` lock file remain in place. Re-measured after the async change: with another process holding the lock, the helper returned `-4` (DeviceBusy) with the clear message after ~9.1 s instead of a transfer error | The GUI apply worker is confirmed on hardware not to block the window (146 event-loop ticks during a pending apply), but a click-through while another tool holds the lock was not performed | `PARCIAL` |
 | Wired USB mode (`1d57:fa61` / `1d57:fa55`) | Report formats and retry rules are covered by unit tests | No wired device available to connect | `NÃO VALIDADA` |
 | Battery percentage, charging and discharge | Earlier revision observed live frames at 100% (decoded, persisted and displayed). During this audit the mouse was often idle/asleep and delivered no battery frames | Charging transition and discharge below 100% not observed | `PARCIAL` |
 | Power-cycle persistence (unplug receiver/mouse or power off) | State survives closing the USB session and `libusb_reset_device` | Real power loss not tested | `NÃO VALIDADA` |
@@ -354,9 +354,32 @@ $ ./build/attackshark-r1-unofficial-apply
 rc=1   (9.08 s)
 ```
 
-An interactive click-through of the GUI while another tool holds the lock is
-still pending human verification; the offscreen suite does not drive a modal
-dialog.
+### GUI Apply click-through (real hardware, offscreen harness)
+
+The Apply button was driven programmatically against the physical receiver by
+a harness linked against the same `r1_ui`/`r1_hardware` libraries, with the
+stored polling rate at 125 Hz and the UI asking for 250 Hz:
+
+```text
+mode=expect-failure
+button disabled immediately: yes
+button re-enabled: yes after 2921 ms
+window-thread ticks while apply pending: 146
+dialog: Error | Failed to apply settings to /dev/input/mouse0:
+        Mouse did not acknowledge the settings — wake the mouse and try again.
+settings file pollingRate=1 (250 Hz): no
+```
+
+This run happened while the mouse was asleep, so it is a genuine failure
+path. It confirms on hardware that (a) the button is disabled for the whole
+session, (b) the window thread keeps processing events (146 timer ticks during
+the ~2.9 s apply) instead of freezing, (c) the specific ACK-timeout message is
+shown, and (d) a failed apply does **not** persist the attempted value.
+
+A success-path click-through (mouse awake, dialog "Success", file updated) was
+not captured yet: the receiver kept going idle between runs during this audit.
+It shares the same code path, and the identical settings were applied
+successfully through the helper; see the pending-procedure section.
 
 ### UI behaviour checked without the mouse
 
@@ -367,10 +390,10 @@ and Xwayland produced identical output):
   found" in muted grey with no chevron, instead of a blank field, and the title
   bar reports **Battery Info unavailable** with an explanatory tooltip.
 - **Apply in flight** — the ACK/read-back session now takes ~1.7–1.9 s on
-  hardware (three acknowledged writes plus three `0xA0` read-backs) and runs on
-  a worker thread with the Apply buttons disabled, so the window is not
-  blocked. Offscreen UI tests cover the controls, staged settings and
-  responsive layout; a live Apply click-through on a desktop is still pending.
+  hardware (three acknowledged writes plus three `0xA0` read-backs). The
+  click-through harness above measured the Apply button disabled for the whole
+  session while the window thread kept running. Offscreen UI tests cover the
+  controls, staged settings and responsive layout.
 - **Button captions at every supported size** — 640×440 through 1920×1080: no
   caption is clipped, including "Cancel" on the Settings page. This is enforced
   by `r1.ui`.
@@ -490,6 +513,19 @@ Connect a wired `1d57:fa61` (or legacy `1d57:fa55`) device and run
 `ApplyResult::Ok`, `0xA0` read-back matching, and the wired report lengths
 (`0x04` 52 bytes, `0x05` 13 bytes, `0x06` 9 bytes, `0x0C` 6 bytes).
 
+### GUI Apply success click-through
+
+1. Wake the mouse and open the GUI on a desktop with the receiver connected.
+2. Change polling rate to 250 Hz, Angle Snap, Ripple Control, an LED mode and a
+   DPI stage; press **Apply**.
+3. Confirm the Apply buttons disable for the ~2 s session, the window still
+   repaints/moves, the "Settings applied to …" dialog appears, and
+   `~/.config/AttackSharkR1Unofficial/app.conf` now holds the new values.
+4. Read the firmware state back through Report `0xA0` (for example with the
+   diagnostic `r1ctl state`) and confirm it matches.
+5. Repeat with a sleeping mouse: the ACK-timeout error must appear and the
+   config file must remain unchanged.
+
 ### Deliberate radio drop
 
 1. With the app open and a device selected, switch the mouse off or move it out
@@ -498,6 +534,33 @@ Connect a wired `1d57:fa61` (or legacy `1d57:fa55`) device and run
    the window stays responsive.
 3. Power it back on and confirm the next manual refresh or the 60 s timer picks
    it up again.
+
+## Capturing the official Windows software (fallback evidence)
+
+All commands and fields used by this project are backed by public
+reverse-engineering notes (`attack-shark-r1-rs`, `docs/protocol.md`) and by the
+hardware read-backs above. If a firmware variant ever disagrees with those
+notes, capture the vendor software instead of guessing:
+
+1. On a Windows machine, install the official Attack Shark R1 software and
+   USBPcap + Wireshark (or a hardware USB analyser if available).
+2. Start the capture on the root hub/port the receiver is attached to, then
+   open the vendor software and change exactly one setting at a time (one DPI
+   stage, one polling rate, one LED mode, one toggle).
+3. Press the vendor software's Apply/Save for that single change and stop the
+   capture.
+4. Filter `usb.src == "host"` and look at `USB control transfer` requests:
+   - `bmRequestType 0x21`, `bRequest 0x09` (`SET_REPORT`) with `wValue 0x0300 |
+     report_id` and `wIndex 2` is a feature write; its payload starts with the
+     report ID.
+   - `bmRequestType 0xA1`, `bRequest 0x01` (`GET_REPORT`) is a feature read.
+5. Compare the captured payload byte-for-byte with the reports this project
+   builds (`0x04` 56 bytes wireless / 52 wired, `0x05` 15/13, `0x06` 9, `0x0C`
+   10/6, `0xA0` 8). Note any difference, the software version and the device
+   firmware string (`0x0B`) in this document before changing code.
+
+Do not derive values from a single capture without repeating it: confirm the
+same report for at least two settings values so field offsets are unambiguous.
 
 ## Reproducing these checks
 

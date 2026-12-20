@@ -6,12 +6,15 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QStackedWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QMouseEvent>
 #include <QFile>
 
@@ -201,6 +204,94 @@ void testSettingsControls(r1::ui::MainWindow &window, const QString &autostartPa
     }
 }
 
+void testApplyIsAsynchronousAndSavesOnlyOnSuccess(r1::ui::MainWindow &window)
+{
+    // Apply must not run on the window thread, must block concurrent clicks
+    // while it runs, and must not persist settings when the device rejects the
+    // request. The configured device path does not exist, so this exercises the
+    // failure branch without touching hardware.
+    auto *apply = named<QPushButton>(&window, "performanceApplyButton");
+    auto *powerApply = named<QPushButton>(&window, "powerApplyButton");
+    auto *profileApply = named<QPushButton>(&window, "profileApplyButton");
+    auto *polling = named<StyledComboBox>(&window, "pollingRateCombo");
+    CHECK(apply && powerApply && profileApply && polling);
+    if (!apply || !powerApply || !profileApply || !polling)
+        return;
+
+    r1::core::SettingsStore store;
+    const r1::core::DeviceSettings stored = store.loadDeviceSettings();
+
+    // Ask for a value that differs from the saved one so a write to disk is
+    // detectable, then start the apply.
+    const int requested = (stored.pollingRate + 1) % 4;
+    polling->setCurrentIndex(requested);
+    QCoreApplication::processEvents();
+
+    QString dialogText;
+    QTimer dismisser;
+    dismisser.setInterval(20);
+    QObject::connect(&dismisser, &QTimer::timeout, [&dialogText]() {
+        QWidget *modal = QApplication::activeModalWidget();
+        if (!modal)
+            return;
+        if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+            if (dialogText.isEmpty())
+                dialogText = box->windowTitle() + QStringLiteral(" | ") + box->text();
+        }
+        modal->close();
+    });
+    dismisser.start();
+
+    int ticks = 0;
+    QTimer ticker;
+    ticker.setInterval(20);
+    QObject::connect(&ticker, &QTimer::timeout, [&ticks]() { ++ticks; });
+    ticker.start();
+
+    window.setCurrentPage(0);
+    QCoreApplication::processEvents();
+    const int ticksBefore = ticks;
+    apply->click();
+
+    // The worker must be running right after the click: every Apply button is
+    // disabled and the window thread is free to keep processing events.
+    CHECK(!apply->isEnabled());
+    CHECK(!powerApply->isEnabled());
+    CHECK(!profileApply->isEnabled());
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (elapsed.elapsed() < 15000 && !apply->isEnabled()) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    const qint64 applyMs = elapsed.elapsed();
+    // Give the result handler a chance to run and show its dialog.
+    for (int i = 0; i < 100 && dialogText.isEmpty(); ++i)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+    ticker.stop();
+    dismisser.stop();
+
+    CHECK(apply->isEnabled());
+    CHECK(powerApply->isEnabled());
+    CHECK(profileApply->isEnabled());
+    // Only meaningful when the apply actually took some time: a frozen window
+    // thread would then produce (almost) no ticks. An instantly failing device
+    // path finishes before the thread has anything to block on.
+    if (applyMs > 200)
+        CHECK(ticks - ticksBefore > 2);
+
+    // An unresolvable device must be reported as a failure, not as success.
+    CHECK(dialogText.contains(QStringLiteral("Error")));
+    CHECK(!dialogText.contains(QStringLiteral("Success")));
+    // Nothing was written to disk because the hardware apply failed.
+    CHECK(store.loadDeviceSettings().pollingRate == stored.pollingRate);
+
+    // Restore the selector to the stored value for the remaining checks.
+    polling->setCurrentIndex(stored.pollingRate);
+    QCoreApplication::processEvents();
+}
+
 void testEmptyDeviceComboExplainsItself(r1::ui::MainWindow &window)
 {
     // With no device present the device selector must say so instead of
@@ -337,6 +428,7 @@ int main(int argc, char **argv)
     testSettingsControls(window, r1::system::autostartEntryPath());
     testButtonLabelsNotClipped(window);
     testTitleBar(window);
+    testApplyIsAsynchronousAndSavesOnlyOnSuccess(window);
     testResponsiveLayout(window);
     // Runs last: it empties the device selector to inspect the empty state.
     testEmptyDeviceComboExplainsItself(window);

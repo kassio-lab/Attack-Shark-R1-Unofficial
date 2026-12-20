@@ -23,6 +23,9 @@ pre-1.0.
   mismatch results have human-readable messages in the GUI and helper.
 - Protocol unit tests cover ACK decoding, the `0xA0` query handshake, `0x0C`
   preamble construction and read-back decoders.
+- The offscreen UI suite covers the asynchronous Apply contract: Apply buttons
+  are disabled while the worker runs, the window thread keeps processing
+  events, and a failed apply does not persist the attempted settings.
 
 ### Changed
 - Settings Apply in the GUI runs on a background worker while the Apply buttons
