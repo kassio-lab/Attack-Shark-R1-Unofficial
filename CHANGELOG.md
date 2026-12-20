@@ -26,6 +26,11 @@ pre-1.0.
 - The offscreen UI suite covers the asynchronous Apply contract: Apply buttons
   are disabled while the worker runs, the window thread keeps processing
   events, and a failed apply does not persist the attempted settings.
+- The config-report decoder accepts every lighting mode the firmware can store
+  (`0..6`), not just the four the UI exposes. The R1 can be left in `Static`
+  (the mode the official software uses) or in a DPI-driven mode; both now decode
+  instead of making a correct write look like a verification failure.
+  Verification compares the raw firmware nibble.
 
 ### Changed
 - Settings Apply in the GUI runs on a background worker while the Apply buttons
@@ -35,12 +40,23 @@ pre-1.0.
 - Hardware validation now records firmware-confirmed reads for all four polling
   rates (125/250/500/1000 Hz), all four LED modes, and boundary DPI stages
   including the mid-range (`10100..12000`) and over-12k flags.
+- The effective polling rate is now measured, not inferred: report counting on
+  the receiver's `hidraw` node gave 1001/501/251/126 reports/s for
+  1000/500/250/125 Hz. The measurement needs no root and no external analyser.
+- The UI labels the lighting field "Stored lighting mode" and states that it has
+  no visible effect on this R1 variant, instead of implying working LED control.
 - `r1_hardware_probe --apply` now succeeds only when the receiver acknowledged
   every report and the Report `0xA0` read-back matched the saved settings.
 - Updated `README.md` and `README.pt-BR.md` test descriptions for the
   verification path.
 
 ### Fixed
+- The offscreen UI test could write to a physically connected mouse: the
+  Settings-page check selected a real discovered device, and a later Apply test
+  then used that real path. The Apply test now runs first, while the window still
+  points at an intentionally nonexistent path, and asserts that the failure
+  message names it — so the suite fails loudly instead of touching hardware.
+  Verified by comparing the firmware state before and after three suite runs.
 - DPI, Angle Snap and Ripple Control writes were lost on wireless hardware
   because the previous implementation closed the USB interface immediately
   after the last `SET_FEATURE` without waiting for its ACK; only reports whose

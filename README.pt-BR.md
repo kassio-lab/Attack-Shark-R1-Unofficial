@@ -40,8 +40,13 @@ O código atual é uma implementação independente organizada em camadas própr
 
 ### Energia e iluminação
 - Temporizador de suspensão (1–30 minutos) e de suspensão profunda (1–40 minutos).
-- Modos de LED: Disabled, Breathing, Neon e Color Breathing.
-- Exibição do modo de LED selecionado no momento.
+- Seletor de modo de iluminação: Disabled, Breathing, Neon e Color Breathing.
+
+> **A iluminação é armazenada, mas não é visível em toda unidade.** O firmware
+> aceita e guarda o modo, porém a R1 de 2,4 GHz usada neste projeto não tem LED
+> endereçável — nada muda no mouse em nenhum modo. O software oficial da R1
+> esconde o recurso pelo mesmo motivo; iluminação endereçável é da família X11.
+> A interface chama o campo de "Stored lighting mode" e avisa isso.
 
 ### Configurações e integração com o sistema
 - Seleção de dispositivo, atualização da lista e opção **Show All**.

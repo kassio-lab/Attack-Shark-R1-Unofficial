@@ -70,6 +70,12 @@ void testConfigReport()
     const auto colorBreathing = r1::hardware::protocol::buildConfigReport(3, 5, 15, 8, false);
     CHECK(colorBreathing[3] == 0x40);
 
+    // UI index -> firmware nibble mapping is what the verification compares.
+    CHECK(r1::hardware::protocol::colorModeNibble(0) == 0x00);
+    CHECK(r1::hardware::protocol::colorModeNibble(1) == 0x02);
+    CHECK(r1::hardware::protocol::colorModeNibble(2) == 0x03);
+    CHECK(r1::hardware::protocol::colorModeNibble(3) == 0x04);
+
     checkReport(0, 12, 37, 12, true);
     checkReport(1, 1, 5, 4, false);
     checkReport(2, 30, 40, 50, true);
@@ -263,13 +269,45 @@ void testReadbackDecoders()
     auto badChecksum = config;
     badChecksum[12] = static_cast<uint8_t>(badChecksum[12] ^ 0x01);
     CHECK(!decodeConfigReport(badChecksum.data(), static_cast<int>(badChecksum.size())).has_value());
-    auto badMode = config;
-    badMode[3] = 0x10;
+    // The firmware also stores lighting modes with no UI entry. Static (0x1) is
+    // what the official R1 software uses, so it must decode instead of making a
+    // read-back look corrupt.
+    auto firmwareStatic = config;
+    firmwareStatic[3] = 0x10;
     int sum = 0;
     for (int i = 3; i <= 10; ++i)
-        sum += badMode[static_cast<size_t>(i)];
-    badMode[11] = static_cast<uint8_t>((sum >> 8) & 0xff);
-    badMode[12] = static_cast<uint8_t>(sum & 0xff);
+        sum += firmwareStatic[static_cast<size_t>(i)];
+    firmwareStatic[11] = static_cast<uint8_t>((sum >> 8) & 0xff);
+    firmwareStatic[12] = static_cast<uint8_t>(sum & 0xff);
+    const auto staticState =
+        decodeConfigReport(firmwareStatic.data(), static_cast<int>(firmwareStatic.size()));
+    CHECK(staticState.has_value());
+    if (staticState) {
+        CHECK(staticState->colorModeNibble == 0x01);
+        CHECK(staticState->colorMode == -1);
+    }
+    for (int nibble = 0; nibble <= 6; ++nibble) {
+        auto each = config;
+        each[3] = static_cast<uint8_t>(nibble << 4);
+        int eachSum = 0;
+        for (int i = 3; i <= 10; ++i)
+            eachSum += each[static_cast<size_t>(i)];
+        each[11] = static_cast<uint8_t>((eachSum >> 8) & 0xff);
+        each[12] = static_cast<uint8_t>(eachSum & 0xff);
+        const auto state = decodeConfigReport(each.data(), static_cast<int>(each.size()));
+        CHECK(state.has_value());
+        if (state)
+            CHECK(state->colorModeNibble == nibble);
+    }
+
+    // Modes above the firmware's supported 0..6 range are still rejected.
+    auto badMode = config;
+    badMode[3] = 0x70;
+    int sum7 = 0;
+    for (int i = 3; i <= 10; ++i)
+        sum7 += badMode[static_cast<size_t>(i)];
+    badMode[11] = static_cast<uint8_t>((sum7 >> 8) & 0xff);
+    badMode[12] = static_cast<uint8_t>(sum7 & 0xff);
     CHECK(!decodeConfigReport(badMode.data(), static_cast<int>(badMode.size())).has_value());
     CHECK(!decodeConfigReport(config.data(), 12).has_value());
 

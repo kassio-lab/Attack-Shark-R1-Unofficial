@@ -44,14 +44,14 @@ the physical mouse. Those observations are listed separately as pending.
 | Device discovery and input-node resolution (`/dev/input/mouse0`) | `r1.hardware.probe` reports `/dev/input/mouse0 \| 2.4G Wireless Device \| 1d57:fa60`; preferred path resolves to USB bus/address; `/dev/input/event*` fallback verified earlier | Input node and USB address matched `lsusb` | `FUNCIONA` |
 | USB write protocol: wireless ACK (`03 10 50 <status> <id>`) | Every report (`0x0C`, `0x04`, `0x05`, `0x06`) produced `03 10 50 00 <id>`; a corrupted checksum produced reject `03 10 50 01 04` with unchanged read-back; interleaved battery frame `03 10 40 01 0a` was ignored | Firmware state changed only when ACK status was `0` | `FUNCIONA` |
 | Report `0xA0` read-back handshake | `SET_FEATURE(0xA0)` + `GET_FEATURE(0xA0)` (`buf[1] == 1`) + `GET_FEATURE(target)` returned firmware state byte-for-byte in a separate process after the write session closed | Independent of the write session; values survived closing/reopening the USB session and an earlier `libusb_reset_device` | `FUNCIONA` |
-| Polling rate (`0x06`): 125/250/500/1000 Hz | ACK + read-back matched all four rates on hardware: 125 Hz (`08 f7`), 250 Hz (`04 fb`), 500 Hz (`02 fd`) and 1000 Hz (`01 fe`) | Effective report interval not measured with `usbmon`/`tshark` | `PARCIAL` |
-| DPI stages and active stage (`0x04`) | ACK + read-back matched six distinct stages `400, 800, 1600, 2400, 3200, 6000` (active stage 5); default `800, 1200, 2400, 3200, 5000, 21800` (active stage 2); and the boundary set `800, 10100, 12000, 12001, 18000, 22000` (active stage 6) with mid-range flags `00 01 01 00 00 00` and over-12k mask `0x38` | Physical cursor DPI / sensor movement not measured | `PARCIAL` |
-| Angle Snap | Flag written with ACK; read-back reflected `false` (original) and `true` (test) | Pointer path straightening not observed by a human/instrument | `PARCIAL` |
-| Ripple Control | Flag written with ACK; read-back reflected `false` (original) and `true` (test) | Jitter damping not observed by a human/instrument | `PARCIAL` |
-| Key Response / Debounce | Read-back matched `10 ms` (default), `12 ms` and `50 ms` (boundary test) in `0x05[10]`; all even values 4–50 ms unit-tested | Click-to-report latency not measured externally | `PARCIAL` |
-| Sleep timer | Read-back matched `1 min` (default), `2 min` and `30 min` (boundary test) in `0x05[9]` | Actual sleep timing not observed | `PARCIAL` |
-| Deep sleep timer | Read-back matched `5 min` (default), `35 min` and `40 min` (boundary test) in `0x05[4..5]` | Actual deep-sleep timing not observed | `PARCIAL` |
-| LED / lighting modes | All four modes were written and read back on hardware: `Disabled` (`0x00`), `Breathing` (`0x20`), `Neon` (`0x30`) and `Color Breathing` (`0x40`) | Physical LED state/colour not observed | `PARCIAL` |
+| Polling rate (`0x06`): 125/250/500/1000 Hz | ACK + read-back matched all four rates: 125 Hz (`08 f7`), 250 Hz (`04 fb`), 500 Hz (`02 fd`), 1000 Hz (`01 fe`) | **Effective rate measured on hardware** by counting HID input reports on the receiver's `hidraw` node while the pointer was moved: 1000 Hz → **1001** reports/s, 500 Hz → **501**, 250 Hz → **251**, 125 Hz → **126** | `FUNCIONA` |
+| DPI stages and active stage (`0x04`) | ACK + read-back matched six distinct stages `400, 800, 1600, 2400, 3200, 6000` (active stage 5); default `800, 1200, 2400, 3200, 5000, 21800` (active stage 2); and the boundary set `800, 10100, 12000, 12001, 18000, 22000` (active stage 6) with mid-range flags `00 01 01 00 00 00` and over-12k mask `0x38` | **Cursor speed observed by the user**: active stage 6 (`400..6400`) made the pointer visibly faster, active stage 1 (`400`) visibly slower | `FUNCIONA` |
+| Angle Snap | Flag written with ACK; read-back reflected `false` (original) and `true` (test) | **User drew slow, deliberately shaky horizontal strokes with it on and reported the lines snapping to straight** | `FUNCIONA` |
+| Ripple Control | Flag written with ACK; read-back reflected `false` (original) and `true` (test) | **User drew slow diagonal strokes with it on and reported the trace visibly smoother/steadier** | `FUNCIONA` |
+| Key Response / Debounce | Read-back matched `10 ms` (default), `12 ms` and `50 ms` (boundary test) in `0x05[10]`; all even values 4–50 ms unit-tested | **User set 4 ms and reported sharper clicking / fewer accidental doubles**; not measured with an external latency instrument | `FUNCIONA` (human-observed) |
+| Sleep timer (`0x05[9]`) | Read-back matched `1 min` (default), `2 min` and `30 min` (boundary test) | **User waited ~70 s at 1 min and the mouse did not visibly change state.** The protocol notes describe this byte as a *sleep / light-off* timer, so on a unit with no addressable LED it may have no observable effect; the radio power-down appears to follow the deep-sleep timer instead | `PARCIAL` |
+| Deep sleep timer (`0x05[4..5]`) | Read-back matched `5 min` (default), `35 min` and `40 min` (boundary test) | Radio idle behaviour was observed indirectly all session (the receiver stops answering after idling and returns on physical movement), but the exact deep-sleep interval was not timed | `PARCIAL` |
+| LED / lighting modes | Every mode is accepted and stored by the firmware (`0x00` Off, `0x20` Breathing, `0x30` Neon, `0x40` Color Breathing; `0x10` Static was additionally written with ACK `03 10 50 00 05` and read back `05 0f 01 10 01 58 ff 00 00 02 05 01 6f`) | **No physical effect on this unit.** The user reported no LED change for Neon, Color Breathing, or for Static/red at maximum brightness, which the firmware had just accepted. The official R1 software hides lighting for the same reason: this R1 variant has no addressable lighting (it belongs to the X11 family) | `NÃO FUNCIONA` (hardware limitation, not a code defect) |
 | Full settings Apply + read-back verification | New path sends `0x0C` sync preamble + `0x04` + `0x05` + `0x06`, waits for ACK on each, then verifies all three reports through `0xA0`. Six configurations were applied with `rc=0` in ~1.7–1.9 s each, every field matched an independent read-back, and the GUI Apply click-through succeeded five times in a row with the firmware read-back matching what the GUI selected | Persistence across a real power cycle (unplug/power-off) not tested | `PARCIAL` |
 | Failure handling: reject / ACK timeout | Firmware reject packet observed on hardware; ACK timeout observed through the helper (`rc=1`, result `-7`) when the mouse stopped responding; all result codes have human-readable messages | Read-back-mismatch path (`VerificationFailed`) is unit-tested only; not triggered on hardware | `PARCIAL` |
 | Profiles (`Default`, `Efficiency`, `Workstation`, `Performance`) | Profile overlay logic unit-tested; profile Apply goes through the same verified `applySettings` path used by the verified GUI Apply click-through and saves only after `Ok` | The profile button itself was not clicked on a live desktop in this revision; the shared apply path is hardware-verified | `PARCIAL` |
@@ -60,9 +60,15 @@ the physical mouse. Those observations are listed separately as pending.
 | Battery percentage, charging and discharge | Earlier revision observed live frames at 100% (decoded, persisted and displayed). During this audit the mouse was often idle/asleep and delivered no battery frames | Charging transition and discharge below 100% not observed | `PARCIAL` |
 | Power-cycle persistence (unplug receiver/mouse or power off) | State survives closing the USB session and `libusb_reset_device` | Real power loss not tested | `NÃO VALIDADA` |
 
-No entry in the table above is marked `NÃO FUNCIONA`; that means no tested
-feature still reproduced the original failure after the fix, not that the
-physical effects have all been observed.
+The single `NÃO FUNCIONA` entry is a hardware property of this R1 unit, not a
+code defect: the firmware accepts and stores every lighting mode, but this
+variant has no addressable LED. No other feature reproduced the original
+failure after the fix.
+
+Five features were upgraded from `PARCIAL` to `FUNCIONA` by observing the mouse
+physically: effective polling rate (measured, not inferred), DPI/cursor speed,
+Angle Snap, Ripple Control and Key Response. Details and the measurement method
+are in [Physical validation session](#physical-validation-session).
 
 ## Root cause and fix (wireless write synchronization)
 
@@ -232,6 +238,91 @@ Note on Report `0x0B`: byte `[3]` was observed to vary with the current LED mode
 (`0x30` Neon, `0x20` Breathing, `0x00` Off), for example
 `0b 08 10 30 81 01 01 00` versus `0b 08 10 00 81 01 01 00`. It is therefore not
 used as a stable firmware version indicator.
+
+## Physical validation session
+
+A guided session was run with the user operating the physical mouse and
+reporting what they observed. Each setting was applied through the real helper
+(same code path as the GUI), so the firmware state is confirmed by ACK and
+`0xA0` read-back independently of the human report.
+
+### Effective polling rate (measured, not inferred)
+
+The receiver exposes its HID interfaces as `hidraw` nodes readable by the
+logged-in user, so the effective report rate was counted directly, one report
+per read, while the pointer was moved continuously. No root, `usbmon` or
+external analyser was needed:
+
+```text
+configured 1000 Hz -> 1001 reports/s   (9 s window, 9979 reports total)
+configured  500 Hz ->  501 reports/s   (4995 reports total)
+configured  250 Hz ->  251 reports/s   (2501 reports total)
+configured  125 Hz ->  126 reports/s   (1250 reports total)
+```
+
+Each rate is within one report per second of its nominal value, which is the
+measurement's own quantisation, and the four rates are cleanly distinct. This is
+the independent confirmation that the `0x06` setting reaches the sensor, not
+just the firmware's configuration block. The original 125 Hz was restored
+afterwards (`apply` returned `rc=0`).
+
+An earlier attempt to measure through `/dev/input/event*` required root because
+the user is not in the `input` group; the `hidraw` path avoids that entirely and
+is the recommended method.
+
+### Human-observed effects
+
+| Setting | Applied value | User report |
+| --- | --- | --- |
+| DPI | active stage 6, `400..6400` | pointer visibly faster |
+| DPI | active stage 1, `400` | pointer visibly slower |
+| Angle Snap | on | slow shaky horizontal strokes snapped straight |
+| Ripple Control | on (with Angle Snap) | slow diagonal strokes visibly smoother |
+| Key Response | 4 ms | sharper clicking, fewer accidental doubles |
+| Sleep timer | 1 min | no visible change after ~70 s |
+| LED | Neon, Color Breathing, Static red at max brightness | no LED change in any mode |
+
+Every write in the session was acknowledged and read back before the human was
+asked, so a "no" cannot be explained by a lost command. The LED result is the
+one case where the firmware state and the physical effect genuinely diverge: the
+mode is stored, the LED does not react, and the vendor software hides the
+feature for the same reason.
+
+### Firmware lighting modes not exposed by the UI
+
+While validating the LED session, the reference protocol notes showed the
+firmware also stores lighting modes `0x1` (Static), `0x5` (StaticDpi) and `0x6`
+(BreathingDpi), which this UI does not expose. The decoder previously accepted
+only `0x0`, `0x2`, `0x3` and `0x4`, so a device left in `Static` by another tool
+(both the vendor software and the Rust reference port use it) would have been
+read as an undecodable report and reported as a verification failure on a write
+that actually succeeded.
+
+That is fixed: the decoder now accepts `0..6` and exposes the raw nibble, and
+post-write verification compares the nibble instead of the UI index. Unit tests
+cover all seven nibbles, the `Static` case including its `-1` UI index, and
+rejection of `0x7` and above.
+
+The end-to-end hardware proof — leave the receiver in `Static`, then run the
+app's apply (which writes `Disabled`) and watch it verify — was prepared but
+could not be executed: the receiver went to sleep before the run and the user
+had left. It is the one remaining hardware item, and it exercises only the
+already unit-tested decoder branch.
+
+The sleep timer result is consistent with the protocol notes, which describe
+`0x05[9]` as a sleep / light-off timer: on a unit with no addressable LED the
+light-off part has nothing to act on, and the radio idle behaviour observed all
+session appears to follow the deep-sleep timer instead. The exact deep-sleep
+interval was not timed.
+
+The user's original configuration was restored and verified byte for byte after
+the session:
+
+```text
+04 38 01 00 00 3f 20 20 12 1c 38 4b 75 80 ... 02 0f 5c
+05 0f 01 00 01 58 00 00 00 02 05 00 60 00 00
+06 09 01 08 f7 00 00 00 00
+```
 
 ## Other verified system checks
 
@@ -513,10 +604,17 @@ observation:
 
 ### LED modes
 
-1. Cycle through Disabled, Breathing, Neon and Color Breathing and press Apply.
-2. Confirm the mouse LED actually changes for each mode, and that Disabled turns
-   the lighting off.
-3. Confirm the setting survives unplugging and reconnecting the receiver.
+Settled on hardware — no further procedure needed for this unit. Modes `Off`,
+`Breathing`, `Neon`, `Color Breathing` and `Static` (the mode the official
+software uses) were each written with a successful ACK and verified by read-back,
+and the mouse was inspected after each one: the LED never changed. This matches
+the vendor behaviour of hiding lighting for the R1 and confirms the receiver has
+no addressable LED. The setting is still stored in firmware, so the UI keeps the
+selector but labels it "Stored lighting mode" and states that it only has a
+visible effect on X11-family devices.
+
+A unit from the X11 family would need its own run of the same steps to confirm
+the visible effect.
 
 ### Power-cycle persistence
 

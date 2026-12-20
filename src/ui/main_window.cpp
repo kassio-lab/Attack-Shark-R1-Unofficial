@@ -532,12 +532,25 @@ PageWidget *MainWindow::createPowerPage()
     c2->addWidget(m_colorCombo);
     UiTheme::addGap(c2, 22, false, card2);
 
-    m_activeColorLabel = UiTheme::makeLabel(QStringLiteral("Active LED Color: Disabled"),
+    m_activeColorLabel = UiTheme::makeLabel(QStringLiteral("Stored lighting mode: Disabled"),
                                             16, QFont::Normal,
                                             QStringLiteral("#848b91"), card2);
     m_activeColorLabel->setObjectName(QStringLiteral("activeColorLabel"));
     UiTheme::setResponsiveHeight(m_activeColorLabel, 22);
     c2->addWidget(m_activeColorLabel);
+    UiTheme::addGap(c2, 14, false, card2);
+
+    // The 2.4 GHz R1 unit validated for this project has no addressable
+    // lighting: the firmware accepts and stores the mode, but the LEDs do not
+    // change. Say so instead of implying the setting has a visible effect.
+    auto *colorNote = UiTheme::makeLabel(
+        QStringLiteral("This R1 receiver has no addressable lighting: the mode is "
+                       "stored in firmware but the LEDs do not change. It applies to "
+                       "X11-family devices."),
+        13, QFont::Normal, QStringLiteral("#6f767c"), card2);
+    colorNote->setObjectName(QStringLiteral("lightingNote"));
+    colorNote->setWordWrap(true);
+    c2->addWidget(colorNote);
     c2->addStretch(1);
 
     connect(m_colorCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -1007,7 +1020,8 @@ void MainWindow::updateActiveColorLabel()
 {
     if (!m_activeColorLabel || !m_colorCombo)
         return;
-    m_activeColorLabel->setText(QStringLiteral("Active LED Color: ") + m_colorCombo->currentText());
+    m_activeColorLabel->setText(QStringLiteral("Stored lighting mode: ")
+                                + m_colorCombo->currentText());
 }
 
 void MainWindow::onColorModeChanged()

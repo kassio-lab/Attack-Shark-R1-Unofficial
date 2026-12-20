@@ -58,10 +58,15 @@ struct BatteryReading {
     int percent = -1;
 };
 
-// Fields read back from Feature Report 0x05. Color modes are returned using
-// the same index as the UI (0 Disabled, 1 Breathing, 2 Neon, 3 Color Breathing).
+// Fields read back from Feature Report 0x05. The firmware stores a lighting
+// mode nibble in the range 0..6 (Off, Static, Breathing, Neon, Color Breathing,
+// StaticDpi, BreathingDpi). `colorModeNibble` is that raw value; `colorMode` is
+// the matching UI index (0 Disabled, 1 Breathing, 2 Neon, 3 Color Breathing) or
+// -1 when the firmware mode has no UI entry. Verification compares the raw
+// nibble so a device left in Static/StaticDpi by another tool still verifies.
 struct ConfigReportState {
     int colorMode = 0;
+    int colorModeNibble = 0;
     int sleepHalfMinutes = 0;
     int deepSleepMinutes = 0;
     int keyResponseMs = 0;
@@ -87,6 +92,9 @@ std::vector<uint8_t> buildPollingReport(int pollingRateIndex);
 std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
                                        int deepSleepMinutes, int keyResponseMs,
                                        bool wired);
+
+// Firmware lighting-mode nibble (`0..6`) written for a UI color mode index.
+uint8_t colorModeNibble(int colorMode);
 std::vector<uint8_t> buildDpiReport(const core::DeviceSettings &settings, bool wired);
 
 // Report 0x0C sync preamble sent before a full settings update.

@@ -14,7 +14,12 @@ constexpr std::array<std::array<uint8_t, 2>, 4> kPollingPatterns{{
     {{0x01, 0xFE}}, // 1000 Hz
 }};
 
-constexpr std::array<uint8_t, 4> kColorModeOpcodes{{0x00, 0x20, 0x30, 0x40}};
+// UI color mode index -> firmware lighting mode nibble. The R1 firmware also
+// understands 0x1 (Static), 0x5 (StaticDpi) and 0x6 (BreathingDpi); the UI only
+// exposes four entries and those three are decoded as "no UI equivalent".
+constexpr std::array<uint8_t, 4> kColorModeNibbles{{0x00, 0x02, 0x03, 0x04}};
+
+constexpr uint8_t kMaxFirmwareLightMode = 0x06;
 
 constexpr std::array<uint8_t, 25> kDpiFixedBlock{{
     0xff, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0xff, 0xff,
@@ -57,6 +62,12 @@ std::vector<uint8_t> buildPollingReport(int pollingRateIndex)
     return {0x06, 0x09, 0x01, pattern[0], pattern[1], 0x00, 0x00, 0x00, 0x00};
 }
 
+uint8_t colorModeNibble(int colorMode)
+{
+    const int mode = std::clamp(colorMode, 0, 3);
+    return kColorModeNibbles[static_cast<size_t>(mode)];
+}
+
 std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
                                        int deepSleepMinutes, int keyResponseMs,
                                        bool wired)
@@ -66,7 +77,7 @@ std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
     report[0] = 0x05;
     report[1] = wired ? 0x0D : 0x0F;
     report[2] = 0x01;
-    report[3] = kColorModeOpcodes[static_cast<size_t>(mode)];
+    report[3] = static_cast<uint8_t>(colorModeNibble(mode) << 4);
     report[4] = static_cast<uint8_t>((deepSleepMinutes & 0xF0) | 1);
     report[5] = static_cast<uint8_t>(((deepSleepMinutes & 0x0F) << 4) | 8);
     report[8] = mode == 0 ? 0x00 : 0xFF;
@@ -213,7 +224,11 @@ std::optional<ConfigReportState> decodeConfigReport(const uint8_t *bytes, int le
         return std::nullopt;
 
     ConfigReportState state;
-    switch ((bytes[3] >> 4) & 0x0F) {
+    const int nibble = (bytes[3] >> 4) & 0x0F;
+    if (nibble > kMaxFirmwareLightMode)
+        return std::nullopt;
+    state.colorModeNibble = nibble;
+    switch (nibble) {
     case 0x00:
         state.colorMode = 0;
         break;
@@ -227,7 +242,10 @@ std::optional<ConfigReportState> decodeConfigReport(const uint8_t *bytes, int le
         state.colorMode = 3;
         break;
     default:
-        return std::nullopt;
+        // Static (0x1), StaticDpi (0x5) and BreathingDpi (0x6) are valid
+        // firmware modes with no entry in this UI.
+        state.colorMode = -1;
+        break;
     }
 
     state.deepSleepMinutes = (bytes[4] & 0xF0) | (bytes[5] >> 4);

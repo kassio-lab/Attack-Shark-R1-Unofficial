@@ -40,8 +40,13 @@ The current codebase is an independent implementation organized around dedicated
 
 ### Power and lighting
 - Sleep timer (1–30 minutes) and deep sleep timer (1–40 minutes).
-- LED modes: Disabled, Breathing, Neon and Color Breathing.
-- Displays the currently selected LED mode.
+- Lighting-mode selector: Disabled, Breathing, Neon and Color Breathing.
+
+> **Lighting is stored, not visible on every unit.** The firmware accepts and
+> keeps the lighting mode, but the 2.4 GHz R1 tested for this project has no
+> addressable LED — nothing changes on the mouse in any mode. The official R1
+> software hides the feature for the same reason; addressable lighting belongs
+> to the X11 family. The UI labels the field "Stored lighting mode" and says so.
 
 ### Settings and system integration
 - Device selection, refresh and **Show All**.

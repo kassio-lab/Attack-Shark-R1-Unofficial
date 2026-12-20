@@ -288,7 +288,8 @@ VerifyStatus verifyAppliedSettings(UsbSession &session, bool wired,
         protocol::decodeConfigReport(buffer.data(), static_cast<int>(buffer.size()));
     if (!config)
         return VerifyStatus::Mismatch;
-    if (config->colorMode != settings.colorMode
+    if (config->colorModeNibble
+            != static_cast<int>(protocol::colorModeNibble(settings.colorMode))
         || config->sleepHalfMinutes != settings.sleepMinutes * 2
         || config->deepSleepMinutes != settings.deepSleepMinutes
         || config->keyResponseMs != settings.keyResponseMs) {

@@ -106,7 +106,7 @@ void testPerformanceControls(r1::ui::MainWindow &window)
         color->setCurrentIndex(2);
         QCoreApplication::processEvents();
         auto *active = named<QLabel>(&window, "activeColorLabel");
-        CHECK(active && active->text() == QStringLiteral("Active LED Color: Neon"));
+        CHECK(active && active->text() == QStringLiteral("Stored lighting mode: Neon"));
         color->setCurrentIndex(0);
     }
 
@@ -284,6 +284,11 @@ void testApplyIsAsynchronousAndSavesOnlyOnSuccess(r1::ui::MainWindow &window)
     // An unresolvable device must be reported as a failure, not as success.
     CHECK(dialogText.contains(QStringLiteral("Error")));
     CHECK(!dialogText.contains(QStringLiteral("Success")));
+    // Safety net: this suite must never touch a physical mouse. The window was
+    // built with a nonexistent device path, so the failure has to name it. If
+    // another test ever selects a real /dev/input node first, this fails loudly
+    // instead of silently writing to the user's hardware.
+    CHECK(dialogText.contains(QStringLiteral("nonexistent")));
     // Nothing was written to disk because the hardware apply failed.
     CHECK(store.loadDeviceSettings().pollingRate == stored.pollingRate);
 
@@ -425,10 +430,14 @@ int main(int argc, char **argv)
 
     testNavigation(window);
     testPerformanceControls(window);
+    // Runs before the Settings page check on purpose: that check selects a real
+    // discovered device, and the window would then carry a real device path that
+    // a later Apply test could write to. Apply is exercised here while the
+    // window still points at the intentionally nonexistent path.
+    testApplyIsAsynchronousAndSavesOnlyOnSuccess(window);
     testSettingsControls(window, r1::system::autostartEntryPath());
     testButtonLabelsNotClipped(window);
     testTitleBar(window);
-    testApplyIsAsynchronousAndSavesOnlyOnSuccess(window);
     testResponsiveLayout(window);
     // Runs last: it empties the device selector to inspect the empty state.
     testEmptyDeviceComboExplainsItself(window);
