@@ -59,6 +59,37 @@ see [docs/PROVENANCE.md](docs/PROVENANCE.md) and [docs/HISTORY.md](docs/HISTORY.
 - Preserve the last known battery reading across temporary background read
   failures.
 
+### Fixed
+- Show human-readable error descriptions instead of numeric result codes when
+  applying settings or a profile fails.
+- Keep the window responsive during a battery refresh: a new request no longer
+  blocks the UI thread waiting for the previous worker read to finish.
+- Serialize USB access inside the process and across processes. The GUI's
+  background battery read could overlap an Apply click or the headless helper
+  and make the second caller fail with "USB transfer failed"; the write now
+  waits briefly for the read, and a genuinely busy device reports a clear
+  "Device busy" message instead.
+- Do not clip button captions (for example "Cancel") at fixed responsive
+  widths; buttons now never shrink below the width of their label.
+- Fall back to `/dev/input/event*` nodes tagged `ID_INPUT_MOUSE` when the
+  kernel exposes no `/dev/input/mouse*` node.
+- Show a wait cursor while an Apply is in flight, so a click that takes a few
+  hundred milliseconds does not look ignored.
+- Explain an empty device selector ("No Attack Shark device found") instead of
+  rendering an unexplained blank field when no mouse is connected.
+- Leave no empty directories behind on `uninstall`: the target now also prunes
+  empty parents such as `share/icons/hicolor/512x512`, while still preserving
+  any directory that contains files from another package.
+
+### Documentation
+- Retract the earlier claim that reading feature report `0x04` back proved
+  device-side storage. Measurements show `GET_FEATURE` returns an echo of the
+  last `SET` on a shared buffer (three never-written report IDs returned the
+  same bytes), so it cannot confirm stored configuration. Writes are confirmed
+  accepted only; device-side persistence is listed as pending and manual test
+  procedures were added for polling rate, Angle Snap, Ripple Control, LED
+  modes, battery discharge and radio loss.
+
 ### Known limitations
 - Profiles can be applied but cannot be saved, loaded or edited yet.
 - Macro support is not implemented.

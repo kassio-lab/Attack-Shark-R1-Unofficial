@@ -43,7 +43,7 @@ The current implementation is organized by responsibility rather than by histori
 | `device_discovery.h/.cpp` | libudev enumeration of input nodes, Attack Shark VID/PID matching, name lookup, preferred wired-device selection and node-to-USB resolution. |
 | `usb_transport.h/.cpp` | RAII libusb session: context, device handle, kernel-driver detach/reattach, interface claim, control transfers and interrupt reads. |
 | `protocol.h/.cpp` | Pure report builders, the algorithmic DPI codec, battery-frame decoder and protocol constants. No libusb/udev calls. |
-| `mouse_controller.h/.cpp` | High-level operations: apply a `DeviceSettings` object and read battery state from a device node. |
+| `mouse_controller.h/.cpp` | High-level operations: apply a `DeviceSettings` object and read battery state from a device node. Serializes USB access with an in-process mutex and a per-device lock file in `$XDG_RUNTIME_DIR`, so the GUI and the headless helper cannot collide on the same interface. |
 
 ### `src/ui`
 
@@ -89,7 +89,7 @@ The current implementation is organized by responsibility rather than by histori
 
 - `tests/protocol_tests.cpp` validates pure protocol encodings, the DPI codec, battery frame decoding and hardware-independent error paths.
 - `tests/settings_tests.cpp` validates clamping/validation, built-in profiles, QSettings round trips and autostart creation.
-- `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen, including navigation, controls, staged settings, startup integration and responsive layout invariants.
+- `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen, including navigation, controls, staged settings, startup integration, responsive layout invariants, button caption widths and the empty device selector state.
 - `tests/hardware_probe.cpp` uses the real libudev/libusb backends. It requires a physical Attack Shark mouse, exits with code 77 when none is present and supports a manual `--apply` write test.
 
 The hardware test does not mock USB traffic. Protocol-only tests exercise pure functions with byte buffers; they do not claim to validate real device communication.
