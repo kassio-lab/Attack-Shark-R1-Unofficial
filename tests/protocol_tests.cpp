@@ -217,6 +217,30 @@ void testControllerErrorPaths()
     CHECK(!r1::hardware::readBattery(QStringLiteral("/nonexistent/r1")).available);
 }
 
+// Every apply result must have a human-readable description, because both the
+// GUI and the headless helper show it to the user instead of a numeric code.
+void testApplyResultDescriptions()
+{
+    using r1::hardware::ApplyResult;
+    const ApplyResult results[] = {
+        ApplyResult::Ok,
+        ApplyResult::InvalidSettings,
+        ApplyResult::BackendInitializationFailed,
+        ApplyResult::DeviceResolutionFailed,
+        ApplyResult::DeviceBusy,
+        ApplyResult::TransferFailed,
+    };
+    for (ApplyResult result : results) {
+        const QString text = r1::hardware::describeApplyResult(result);
+        CHECK(!text.isEmpty());
+        CHECK(text != QStringLiteral("Unknown error"));
+    }
+
+    // The busy message has to tell the user what to do, not just that it failed.
+    const QString busy = r1::hardware::describeApplyResult(ApplyResult::DeviceBusy);
+    CHECK(busy.contains(QStringLiteral("another"), Qt::CaseInsensitive));
+}
+
 } // namespace
 
 int main()
@@ -227,6 +251,7 @@ int main()
     testDpiReport();
     testBatteryFrames();
     testControllerErrorPaths();
+    testApplyResultDescriptions();
 
     if (failures == 0)
         std::printf("ALL PROTOCOL TESTS PASSED\n");

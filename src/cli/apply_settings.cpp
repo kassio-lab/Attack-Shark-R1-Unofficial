@@ -48,8 +48,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    const r1::hardware::ApplyResult outcome =
-        r1::hardware::applySettings(devicePath, settings);
+    // No window to keep responsive here, so wait as long as the GUI's
+    // background battery read can hold the interface.
+    const r1::hardware::ApplyResult outcome = r1::hardware::applySettings(
+        devicePath, settings, r1::hardware::kHeadlessApplyWaitMs);
     if (outcome != r1::hardware::ApplyResult::Ok) {
         reportError(QStringLiteral("Could not apply settings to %1: %2 (%3)")
                         .arg(devicePath,

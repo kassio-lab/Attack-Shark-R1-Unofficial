@@ -201,6 +201,61 @@ void testSettingsControls(r1::ui::MainWindow &window, const QString &autostartPa
     }
 }
 
+void testEmptyDeviceComboExplainsItself(r1::ui::MainWindow &window)
+{
+    // With no device present the device selector must say so instead of
+    // rendering as an unexplained blank field.
+    auto *device = named<StyledComboBox>(&window, "deviceCombo");
+    CHECK(device != nullptr);
+    if (!device)
+        return;
+
+    CHECK(!device->emptyText().isEmpty());
+    CHECK(device->emptyText().contains(QStringLiteral("device"), Qt::CaseInsensitive));
+
+    window.setCurrentPage(2);
+    QCoreApplication::processEvents();
+
+    // Clearing the items is what an empty discovery result produces. The widget
+    // must stay paintable and keep its explanatory text.
+    device->clear();
+    QCoreApplication::processEvents();
+    CHECK(device->count() == 0);
+    CHECK(!device->grab().isNull());
+    CHECK(!device->emptyText().isEmpty());
+
+    window.setCurrentPage(0);
+    QCoreApplication::processEvents();
+}
+
+void testButtonLabelsNotClipped(r1::ui::MainWindow &window)
+{
+    // A responsive button must always be wide enough for its caption at every
+    // supported window size; a fixed base width must not clip the text. Each
+    // page is visited because only the current page's widgets are visible, and
+    // one of the affected buttons ("Cancel") lives on the Settings page.
+    const QList<QSize> sizes = {{1336, 754}, {900, 600}, {640, 440}, {1920, 1080}};
+    for (const QSize &size : sizes) {
+        window.resize(size);
+        for (int page = 0; page < 3; ++page) {
+            window.setCurrentPage(page);
+            QCoreApplication::processEvents();
+            QCoreApplication::processEvents();
+            for (QPushButton *button : window.findChildren<QPushButton *>()) {
+                if (button->text().isEmpty() || !button->isVisible())
+                    continue;
+                // The styled padding is part of the size hint, so comparing to
+                // the hint catches clipping that the label width alone misses.
+                CHECK(button->width() >= button->minimumSizeHint().width());
+                CHECK(button->width() >= button->sizeHint().width());
+            }
+        }
+    }
+    window.resize(1336, 754);
+    window.setCurrentPage(0);
+    QCoreApplication::processEvents();
+}
+
 void testTitleBar(r1::ui::MainWindow &window)
 {
     auto *titleBar = window.findChild<TitleBar *>();
@@ -280,8 +335,11 @@ int main(int argc, char **argv)
     testNavigation(window);
     testPerformanceControls(window);
     testSettingsControls(window, r1::system::autostartEntryPath());
+    testButtonLabelsNotClipped(window);
     testTitleBar(window);
     testResponsiveLayout(window);
+    // Runs last: it empties the device selector to inspect the empty state.
+    testEmptyDeviceComboExplainsItself(window);
 
     if (failures == 0)
         std::printf("ALL UI TESTS PASSED\n");

@@ -21,12 +21,17 @@ foreach(file IN LISTS installed_files)
     endif()
 endforeach()
 
-# Remove directories that this project owns when they are left empty.
+set(install_prefix "@CMAKE_INSTALL_PREFIX@")
+
+# Remove directories that this project owns when they are left empty, then
+# prune their now-empty parents up to (but never including) the install prefix.
+# Only empty directories are removed, so a shared icon or data directory that
+# still holds files from another package is always preserved.
 foreach(directory
-        "@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_BINDIR@"
-        "@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_DATADIR@/applications"
-        "@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_DATADIR@/icons/hicolor/512x512/apps"
-        "@CMAKE_INSTALL_PREFIX@/@CMAKE_INSTALL_LIBDIR@/udev/rules.d")
+        "${install_prefix}/@CMAKE_INSTALL_BINDIR@"
+        "${install_prefix}/@CMAKE_INSTALL_DATADIR@/applications"
+        "${install_prefix}/@CMAKE_INSTALL_DATADIR@/icons/hicolor/512x512/apps"
+        "${install_prefix}/@CMAKE_INSTALL_LIBDIR@/udev/rules.d")
     if(IS_DIRECTORY "${directory}")
         file(GLOB entries "${directory}/*")
         if(NOT entries)
@@ -34,6 +39,32 @@ foreach(directory
             file(REMOVE_RECURSE "${directory}")
         endif()
     endif()
+endforeach()
+
+# Prune empty parents (for example .../icons/hicolor/512x512) that the loop
+# above cannot name in advance, because they depend on the installed tree.
+foreach(directory
+        "${install_prefix}/@CMAKE_INSTALL_BINDIR@"
+        "${install_prefix}/@CMAKE_INSTALL_DATADIR@/applications"
+        "${install_prefix}/@CMAKE_INSTALL_DATADIR@/icons/hicolor/512x512/apps"
+        "${install_prefix}/@CMAKE_INSTALL_LIBDIR@/udev/rules.d")
+    set(current "${directory}")
+    while(TRUE)
+        get_filename_component(parent "${current}" DIRECTORY)
+        if(parent STREQUAL current OR parent STREQUAL install_prefix)
+            break()
+        endif()
+        if(NOT IS_DIRECTORY "${parent}")
+            break()
+        endif()
+        file(GLOB siblings "${parent}/*")
+        if(siblings)
+            break()
+        endif()
+        message(STATUS "Removing empty directory ${parent}")
+        file(REMOVE_RECURSE "${parent}")
+        set(current "${parent}")
+    endwhile()
 endforeach()
 
 message(STATUS "Uninstall complete.")

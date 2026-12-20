@@ -129,12 +129,19 @@ class StyledComboBox : public QComboBox
 public:
     explicit StyledComboBox(QWidget *parent = nullptr);
 
+    // Text painted when the combo has no items. Without it an empty combo is an
+    // unexplained blank field (for example when no mouse is connected).
+    void setEmptyText(const QString &text);
+    QString emptyText() const { return m_emptyText; }
+
 protected:
     void paintEvent(QPaintEvent *event) override;
     bool event(QEvent *event) override;
 
 private:
     void updatePopupStyle();
+
+    QString m_emptyText;
 };
 
 class TitleBarButton : public QAbstractButton

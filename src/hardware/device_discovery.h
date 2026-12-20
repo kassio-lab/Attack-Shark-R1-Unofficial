@@ -22,13 +22,29 @@ struct UsbLocation {
     uint8_t address = 0;
 };
 
+// Which input nodes may be reported as a mouse.
+enum class InputNodeKind {
+    // Legacy /dev/input/mouseN nodes only. These are the canonical mouse nodes
+    // on virtually every distribution.
+    MouseNodesOnly,
+    // Also accept /dev/input/eventN nodes that udev tags with ID_INPUT_MOUSE.
+    // Used as a fallback when the kernel exposes no mouseN node at all, for
+    // example when CONFIG_INPUT_MOUSEDEV is disabled or a udev rule hides it.
+    IncludeEventNodes,
+};
+
 // Enumerates Linux input devices through libudev. When allDevices is false,
-// only mouse event nodes belonging to Attack Shark (VID 0x1d57) are returned.
-QList<InputDeviceInfo> enumerateInputDevices(bool allDevices);
+// only mouse nodes belonging to Attack Shark (VID 0x1d57) are returned, using
+// MouseNodesOnly first and falling back to IncludeEventNodes when nothing was
+// found.
+QList<InputDeviceInfo> enumerateInputDevices(
+    bool allDevices, InputNodeKind nodeKind = InputNodeKind::MouseNodesOnly);
 
 // Returns the preferred Attack Shark mouse input node: wired when present,
-// otherwise wireless. Returns an empty string when no device is found.
-QString findPreferredAttackSharkDevice();
+// otherwise wireless. Returns an empty string when no device is found. The
+// default overload falls back to event nodes when no mouse node exists.
+QString findPreferredAttackSharkDevice(
+    InputNodeKind nodeKind = InputNodeKind::MouseNodesOnly);
 
 // Resolves an input device node to its parent USB device address.
 std::optional<UsbLocation> resolveUsbLocation(const QString &devnode);

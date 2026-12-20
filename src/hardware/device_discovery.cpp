@@ -20,6 +20,7 @@ using UdevEnumeratePtr = std::unique_ptr<struct udev_enumerate, decltype(&udev_e
 using UdevDevicePtr = std::unique_ptr<struct udev_device, decltype(&udev_device_unref)>;
 
 constexpr auto kMouseNodePrefix = "/dev/input/mouse";
+constexpr auto kEventNodePrefix = "/dev/input/event";
 
 struct RawInputDevice {
     InputDeviceInfo info;
@@ -65,7 +66,17 @@ QString readDeviceName(struct udev_device *device, const QString &syspath)
     return QStringLiteral("Unknown");
 }
 
-QList<RawInputDevice> scanInputSubsystem(bool mouseOnly, bool readNames)
+bool isMouseEventNode(struct udev_device *device, const QString &devnode)
+{
+    if (!devnode.startsWith(QLatin1String(kEventNodePrefix)))
+        return false;
+    // udev sets ID_INPUT_MOUSE for event nodes that expose mouse buttons.
+    const char *tag = udev_device_get_property_value(device, "ID_INPUT_MOUSE");
+    return tag && std::strcmp(tag, "1") == 0;
+}
+
+QList<RawInputDevice> scanInputSubsystem(bool mouseOnly, bool readNames,
+                                        InputNodeKind nodeKind)
 {
     QList<RawInputDevice> result;
 
@@ -95,8 +106,14 @@ QList<RawInputDevice> scanInputSubsystem(bool mouseOnly, bool readNames)
         RawInputDevice raw;
         raw.info.devnode = QString::fromUtf8(devnode);
         raw.isMouseNode = raw.info.devnode.startsWith(QLatin1String(kMouseNodePrefix));
-        if (mouseOnly && !raw.isMouseNode)
-            continue;
+        if (mouseOnly) {
+            if (!raw.isMouseNode) {
+                if (nodeKind != InputNodeKind::IncludeEventNodes
+                    || !isMouseEventNode(device.get(), raw.info.devnode)) {
+                    continue;
+                }
+            }
+        }
 
         raw.syspath = QString::fromUtf8(udev_device_get_syspath(device.get()));
         if (struct udev_device *usb = findUsbParent(device.get())) {
@@ -117,22 +134,35 @@ bool isAttackSharkVendor(uint16_t vendorId)
     return vendorId == protocol::kAttackSharkVendorId;
 }
 
-QList<InputDeviceInfo> enumerateInputDevices(bool allDevices)
+QList<InputDeviceInfo> enumerateInputDevices(bool allDevices, InputNodeKind nodeKind)
 {
-    const QList<RawInputDevice> rawDevices = scanInputSubsystem(!allDevices, true);
-    QList<InputDeviceInfo> devices;
-    devices.reserve(rawDevices.size());
-    for (const RawInputDevice &raw : rawDevices) {
-        if (!allDevices && !isAttackSharkVendor(raw.info.vendorId))
-            continue;
-        devices.append(raw.info);
+    const auto collect = [allDevices](const QList<RawInputDevice> &rawDevices) {
+        QList<InputDeviceInfo> devices;
+        devices.reserve(rawDevices.size());
+        for (const RawInputDevice &raw : rawDevices) {
+            if (!allDevices && !isAttackSharkVendor(raw.info.vendorId))
+                continue;
+            devices.append(raw.info);
+        }
+        return devices;
+    };
+
+    QList<InputDeviceInfo> devices =
+        collect(scanInputSubsystem(!allDevices, true, nodeKind));
+    if (!allDevices && devices.isEmpty()
+        && nodeKind != InputNodeKind::IncludeEventNodes) {
+        // Some kernels and udev configurations do not create /dev/input/mouseN.
+        // Retry with event nodes before reporting that nothing was found.
+        devices = collect(scanInputSubsystem(true, true,
+                                            InputNodeKind::IncludeEventNodes));
     }
     return devices;
 }
 
-QString findPreferredAttackSharkDevice()
+namespace {
+
+QString preferredFrom(const QList<RawInputDevice> &rawDevices)
 {
-    const QList<RawInputDevice> rawDevices = scanInputSubsystem(true, false);
     QString wireless;
     QString wired;
     for (const RawInputDevice &raw : rawDevices) {
@@ -144,6 +174,17 @@ QString findPreferredAttackSharkDevice()
             wired = raw.info.devnode;
     }
     return wired.isEmpty() ? wireless : wired;
+}
+
+} // namespace
+
+QString findPreferredAttackSharkDevice(InputNodeKind nodeKind)
+{
+    QString preferred = preferredFrom(scanInputSubsystem(true, false, nodeKind));
+    if (preferred.isEmpty() && nodeKind != InputNodeKind::IncludeEventNodes)
+        preferred = preferredFrom(scanInputSubsystem(true, false,
+                                                    InputNodeKind::IncludeEventNodes));
+    return preferred;
 }
 
 std::optional<UsbLocation> resolveUsbLocation(const QString &devnode)

@@ -370,18 +370,43 @@ void refreshResponsive(QWidget *root)
         int height = baseH.isValid() ? px(baseH.toInt()) : 0;
         if (baseH.isValid() && qobject_cast<QLabel *>(w))
             height = qMax(height, w->fontMetrics().height());
-        if (baseW.isValid() && baseH.isValid())
-            w->setFixedSize(px(baseW.toInt()), height);
-        else if (baseW.isValid())
-            w->setFixedWidth(px(baseW.toInt()));
-        else if (baseH.isValid())
+        // Buttons shrink-wrap their label: a fixed base width smaller than the
+        // styled text would clip the caption (for example "Cancel"). Their
+        // final width is resolved after the stylesheet is applied below.
+        const bool buttonWithStyle =
+            qobject_cast<QPushButton *>(w) && w->property("_uiButtonStyle").isValid();
+        if (baseW.isValid() && baseH.isValid()) {
+            if (!buttonWithStyle)
+                w->setFixedSize(px(baseW.toInt()), height);
+            else
+                w->setFixedHeight(height);
+        } else if (baseW.isValid()) {
+            if (!buttonWithStyle)
+                w->setFixedWidth(px(baseW.toInt()));
+        } else if (baseH.isValid()) {
             w->setFixedHeight(height);
+        }
 
         const QVariant styleKind = w->property("_uiButtonStyle");
         if (styleKind.isValid()) {
             if (auto *button = qobject_cast<QPushButton *>(w))
                 applyButtonStyle(button, styleKind.toInt());
         }
+    }
+
+    // Second pass for buttons: the stylesheet changes padding and font, so the
+    // width has to be computed after it is applied. Never go below the label's
+    // natural width.
+    for (QWidget *w : widgets) {
+        auto *button = qobject_cast<QPushButton *>(w);
+        if (!button || !w->property("_uiButtonStyle").isValid())
+            continue;
+        const QVariant baseW = w->property("_uiBaseW");
+        if (!baseW.isValid())
+            continue;
+        button->ensurePolished();
+        const int natural = button->sizeHint().width();
+        button->setFixedWidth(qMax(px(baseW.toInt()), natural));
     }
 
     for (QWidget *w : widgets) {
@@ -707,6 +732,12 @@ StyledComboBox::StyledComboBox(QWidget *parent)
     updatePopupStyle();
 }
 
+void StyledComboBox::setEmptyText(const QString &text)
+{
+    m_emptyText = text;
+    update();
+}
+
 void StyledComboBox::updatePopupStyle()
 {
     const int itemHeight = UiTheme::px(32);
@@ -762,11 +793,19 @@ void StyledComboBox::paintEvent(QPaintEvent *)
     const qreal textLeft = 14.0 * s;
     const qreal chevronZone = 48.0 * s;
     const QFontMetricsF fm(font());
-    const QString elided = fm.elidedText(currentText(), Qt::ElideRight, width() - chevronZone);
+    const bool empty = count() == 0;
+    const QString label = empty ? m_emptyText : currentText();
+    const QString elided = fm.elidedText(label, Qt::ElideRight, width() - chevronZone);
     p.setFont(font());
-    p.setPen(Color::AccentText);
+    p.setPen(empty ? QColor("#858b90") : Color::AccentText);
     p.drawText(QRectF(textLeft, 0.0, width() - chevronZone, height()),
                Qt::AlignLeft | Qt::AlignVCenter, elided);
+
+    if (empty) {
+        // No items to open: leaving the chevron off makes the field read as a
+        // status message instead of a working selector.
+        return;
+    }
 
     // Thin chevron on the right side.
     const qreal cx = width() - 22.0 * s;

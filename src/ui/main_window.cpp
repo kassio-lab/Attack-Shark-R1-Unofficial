@@ -15,6 +15,7 @@
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
@@ -128,6 +129,21 @@ QString scrollBarStyle(int width, int minHeight, int radius)
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }")
         .arg(width).arg(minHeight).arg(radius);
 }
+
+// Shows a wait cursor for the duration of the enclosing scope. Restoring in a
+// destructor keeps the cursor correct on every early return.
+class BusyCursor
+{
+public:
+    explicit BusyCursor(Qt::CursorShape shape = Qt::WaitCursor)
+    {
+        QGuiApplication::setOverrideCursor(shape);
+    }
+    ~BusyCursor() { QGuiApplication::restoreOverrideCursor(); }
+
+    BusyCursor(const BusyCursor &) = delete;
+    BusyCursor &operator=(const BusyCursor &) = delete;
+};
 
 } // namespace
 
@@ -597,6 +613,7 @@ PageWidget *MainWindow::createSettingsPage()
 
     m_deviceCombo = new StyledComboBox(deviceRow);
     m_deviceCombo->setObjectName(QStringLiteral("deviceCombo"));
+    m_deviceCombo->setEmptyText(QStringLiteral("No Attack Shark device found"));
     UiTheme::setResponsiveSize(m_deviceCombo, 346, 37);
     m_deviceCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     deviceRowLayout->addWidget(m_deviceCombo, 0, Qt::AlignVCenter);
@@ -1039,11 +1056,19 @@ void MainWindow::onApplyClicked()
     }
 
     const core::DeviceSettings settings = collectSettings();
-    const hardware::ApplyResult result = hardware::applySettings(m_currentDevicePath, settings);
+    // The write path takes a few hundred milliseconds (report spacing plus USB
+    // transfers), so show that the click is being worked on. The guard ends
+    // before the dialogs below, so the wait cursor never covers them.
+    hardware::ApplyResult result;
+    {
+        const BusyCursor busy;
+        result = hardware::applySettings(m_currentDevicePath, settings);
+    }
     if (result != hardware::ApplyResult::Ok) {
-        QMessageBox::warning(this, QStringLiteral("Error"),
-                             QStringLiteral("Failed to apply settings to the device (code %1).")
-                                 .arg(static_cast<int>(result)));
+        QMessageBox::warning(
+            this, QStringLiteral("Error"),
+            QStringLiteral("Failed to apply settings to %1: %2.")
+                .arg(m_currentDevicePath, hardware::describeApplyResult(result)));
         return;
     }
 
@@ -1135,16 +1160,22 @@ void MainWindow::onApplyProfileClicked()
         devicePath = m_currentDevicePath;
     if (devicePath.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("Error"),
-                             QStringLiteral("No device selected."));
+                             QStringLiteral("No device selected. Open Settings to choose a "
+                                            "device before applying a profile."));
         return;
     }
 
     const core::DeviceSettings updated = core::applyProfile(collectSettings(), *profile);
-    const hardware::ApplyResult result = hardware::applySettings(devicePath, updated);
+    hardware::ApplyResult result;
+    {
+        const BusyCursor busy;
+        result = hardware::applySettings(devicePath, updated);
+    }
     if (result != hardware::ApplyResult::Ok) {
-        QMessageBox::warning(this, QStringLiteral("Error"),
-                             QStringLiteral("Failed to apply profile (code %1).")
-                                 .arg(static_cast<int>(result)));
+        QMessageBox::warning(
+            this, QStringLiteral("Error"),
+            QStringLiteral("Failed to apply profile \"%1\" to %2: %3.")
+                .arg(profile->name, devicePath, hardware::describeApplyResult(result)));
         return;
     }
 
@@ -1188,7 +1219,6 @@ void MainWindow::onSettingsCancelClicked()
 void MainWindow::loadDeviceAndBattery(const QString &devicePath, bool quiet)
 {
     m_currentDevicePath = devicePath;
-    m_batteryRefreshQuiet = quiet;
 
     if (!quiet && m_titleBar)
         m_titleBar->setBatteryText(QStringLiteral("Reading battery\u2026"));
@@ -1203,13 +1233,22 @@ void MainWindow::loadDeviceAndBattery(const QString &devicePath, bool quiet)
     }
     m_batteryRefreshTimer->start();
 
+    // A read can legitimately take several seconds while the mouse is asleep
+    // (the transport retries for a while before giving up). Waiting for it here
+    // would freeze the window, so instead remember the request and start it as
+    // soon as the in-flight read finishes.
     if (m_batteryWatcher) {
-        m_batteryWatcher->cancel();
-        m_batteryWatcher->waitForFinished();
-        m_batteryWatcher->deleteLater();
-        m_batteryWatcher = nullptr;
+        m_pendingBatteryPath = devicePath;
+        m_pendingBatteryQuiet = quiet;
+        return;
     }
 
+    startBatteryRead(devicePath, quiet);
+}
+
+void MainWindow::startBatteryRead(const QString &devicePath, bool quiet)
+{
+    m_batteryReadQuiet = quiet;
     m_batteryWatcher = new QFutureWatcher<hardware::protocol::BatteryReading>(this);
     connect(m_batteryWatcher, &QFutureWatcher<hardware::protocol::BatteryReading>::finished,
             this, &MainWindow::onBatteryReady);
@@ -1224,9 +1263,20 @@ void MainWindow::onBatteryReady()
         return;
 
     const hardware::protocol::BatteryReading battery = m_batteryWatcher->result();
-    const bool quiet = m_batteryRefreshQuiet;
+    const bool quiet = m_batteryReadQuiet;
     m_batteryWatcher->deleteLater();
     m_batteryWatcher = nullptr;
+
+    // A newer request arrived while this read was in flight; drop this result
+    // and serve the latest one instead.
+    if (!m_pendingBatteryPath.isEmpty()) {
+        const QString pendingPath = m_pendingBatteryPath;
+        const bool pendingQuiet = m_pendingBatteryQuiet;
+        m_pendingBatteryPath.clear();
+        m_pendingBatteryQuiet = false;
+        startBatteryRead(pendingPath, pendingQuiet);
+        return;
+    }
 
     if (!battery.available) {
         // Keep the last known reading during background refreshes when the
@@ -1235,7 +1285,13 @@ void MainWindow::onBatteryReady()
             return;
         if (m_titleBar) {
             m_titleBar->setBatteryText(QStringLiteral("Battery Info unavailable"));
-            m_titleBar->setBatteryTooltip(QString());
+            if (m_lastKnownBatteryPercent >= 0) {
+                m_titleBar->setBatteryTooltip(
+                    QStringLiteral("Last known battery: %1%").arg(m_lastKnownBatteryPercent));
+            } else {
+                m_titleBar->setBatteryTooltip(
+                    QStringLiteral("No battery report received from the device yet"));
+            }
         }
         return;
     }

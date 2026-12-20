@@ -78,6 +78,7 @@ private:
     void adjustCardHeights();
 
     void loadDeviceAndBattery(const QString &devicePath, bool quiet = false);
+    void startBatteryRead(const QString &devicePath, bool quiet);
     void loadSettings();
     void saveSettings();
     core::DeviceSettings collectSettings() const;
@@ -140,7 +141,9 @@ private:
     QString m_currentDevicePath;
     QFutureWatcher<hardware::protocol::BatteryReading> *m_batteryWatcher = nullptr;
     QTimer *m_batteryRefreshTimer = nullptr;
-    bool m_batteryRefreshQuiet = false;
+    bool m_batteryReadQuiet = false;
+    QString m_pendingBatteryPath;
+    bool m_pendingBatteryQuiet = false;
     int m_lastKnownBatteryPercent = -1;
 
     QSystemTrayIcon *m_tray = nullptr;
