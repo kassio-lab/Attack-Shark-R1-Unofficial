@@ -45,7 +45,7 @@ the physical mouse. Those observations are listed separately as pending.
 | USB write protocol: wireless ACK (`03 10 50 <status> <id>`) | Every report (`0x0C`, `0x04`, `0x05`, `0x06`) produced `03 10 50 00 <id>`; a corrupted checksum produced reject `03 10 50 01 04` with unchanged read-back; interleaved battery frame `03 10 40 01 0a` was ignored | Firmware state changed only when ACK status was `0` | `FUNCIONA` |
 | Report `0xA0` read-back handshake | `SET_FEATURE(0xA0)` + `GET_FEATURE(0xA0)` (`buf[1] == 1`) + `GET_FEATURE(target)` returned firmware state byte-for-byte in a separate process after the write session closed | Independent of the write session; values survived closing/reopening the USB session and an earlier `libusb_reset_device` | `FUNCIONA` |
 | Polling rate (`0x06`): 125/250/500/1000 Hz | ACK + read-back matched all four rates on hardware: 125 Hz (`08 f7`), 250 Hz (`04 fb`), 500 Hz (`02 fd`) and 1000 Hz (`01 fe`) | Effective report interval not measured with `usbmon`/`tshark` | `PARCIAL` |
-| DPI stages and active stage (`0x04`) | ACK + read-back matched six distinct stages `400, 800, 1600, 2400, 3200, 6000` (active stage 5); default `800, 1200, 2400, 3200, 5000, 21800` (active stage 2); and the boundary set `800, 10100, 12000, 12001, 18000, 22000` (active stage 6) with mid-range flags `00 00 00 01 01 00` and over-12k mask `0x38` | Physical cursor DPI / sensor movement not measured | `PARCIAL` |
+| DPI stages and active stage (`0x04`) | ACK + read-back matched six distinct stages `400, 800, 1600, 2400, 3200, 6000` (active stage 5); default `800, 1200, 2400, 3200, 5000, 21800` (active stage 2); and the boundary set `800, 10100, 12000, 12001, 18000, 22000` (active stage 6) with mid-range flags `00 01 01 00 00 00` and over-12k mask `0x38` | Physical cursor DPI / sensor movement not measured | `PARCIAL` |
 | Angle Snap | Flag written with ACK; read-back reflected `false` (original) and `true` (test) | Pointer path straightening not observed by a human/instrument | `PARCIAL` |
 | Ripple Control | Flag written with ACK; read-back reflected `false` (original) and `true` (test) | Jitter damping not observed by a human/instrument | `PARCIAL` |
 | Key Response / Debounce | Read-back matched `10 ms` (default), `12 ms` and `50 ms` (boundary test) in `0x05[10]`; all even values 4–50 ms unit-tested | Click-to-report latency not measured externally | `PARCIAL` |
@@ -169,7 +169,7 @@ separate process confirmed the firmware state:
 Decoded from `0x04`: Angle Snap on (`[3]=01`), Ripple Control on (`[4]=01`),
 enabled mask `0x3f`, over-12k mask `0x38` (`[6]==[7]`), stage registers
 `12 76 8d 8e d3 81` for `800, 10100, 12000, 12001, 18000, 22000`, mid-range
-flags `00 00 00 01 01 00` for stages 4 and 5, active stage `6`. From `0x05`:
+flags `00 01 01 00 00 00` (stages 2 and 3), active stage `6`. From `0x05`:
 Color Breathing (`[3]=0x40`), deep sleep 40 min (`[4..5]=0x21 0x88`), sleep
 30 min (`[9]=0x3c`), key response 50 ms (`[10]=0x19`). From `0x06`: 500 Hz.
 
