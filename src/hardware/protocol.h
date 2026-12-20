@@ -2,6 +2,7 @@
 
 #include "core/device_settings.h"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -15,15 +16,30 @@ constexpr uint16_t kPidWiredLegacy = 0xfa55;
 
 constexpr uint8_t kControlInterface = 2;
 constexpr uint8_t kBatteryEndpoint = 0x83;
+constexpr uint8_t kInterruptEndpoint = 0x83;
 
 constexpr uint16_t kReportIdPolling = 0x0306;
 constexpr uint16_t kReportIdConfig = 0x0305;
 constexpr uint16_t kReportIdDpi = 0x0304;
+constexpr uint16_t kReportIdSync = 0x030C;
+constexpr uint16_t kReportIdQueryPrep = 0x03A0;
 
 constexpr int kReportTimeoutMs = 500;
-constexpr int kReportRetries = 5;
-constexpr int kRetryDelayMs = 100;
-constexpr int kCommandSpacingMs = 300;
+
+// Wired feature writes have no asynchronous acknowledgment frame; the
+// reference driver waits 200 ms after each accepted transfer so the firmware
+// can commit the command before the host closes the interface.
+constexpr int kWiredWriteAttempts = 5;
+constexpr int kWiredWriteDelayMs = 200;
+
+// Wireless writes must be followed by an interrupt-IN Report 0x03 frame
+// `03 10 50 <status> <report_id>`. The firmware acknowledges roughly 30-210 ms
+// after the control transfer, so each attempt waits up to 400 ms and is
+// retried a bounded number of times.
+constexpr int kWirelessAckAttempts = 5;
+constexpr int kWirelessAckTimeoutMs = 400;
+constexpr int kWirelessRetryDelayMs = 100;
+constexpr int kStaleFrameDrainLimit = 16;
 
 constexpr int kBatteryPacketSize = 64;
 constexpr int kBatteryMinPacketLength = 5;
@@ -31,10 +47,36 @@ constexpr int kBatteryMaxAttempts = 16;
 constexpr int kBatteryTransferTimeoutMs = 500;
 constexpr int kBatteryRequiredFrames = 2;
 
+struct WriteAck {
+    uint8_t reportId = 0;
+    bool success = false;
+};
+
 struct BatteryReading {
     bool available = false;
     bool charging = false;
     int percent = -1;
+};
+
+// Fields read back from Feature Report 0x05. Color modes are returned using
+// the same index as the UI (0 Disabled, 1 Breathing, 2 Neon, 3 Color Breathing).
+struct ConfigReportState {
+    int colorMode = 0;
+    int sleepHalfMinutes = 0;
+    int deepSleepMinutes = 0;
+    int keyResponseMs = 0;
+};
+
+// Raw sensor fields read back from Feature Report 0x04 for verification.
+struct DpiReportState {
+    bool angleSnap = false;
+    bool rippleControl = false;
+    uint8_t enabledMask = 0;
+    uint8_t over12kMask = 0;
+    std::array<uint8_t, 6> stageRegisters{};
+    std::array<bool, 6> stageMid{};
+    std::array<bool, 6> stageOver12k{};
+    uint8_t activeStage = 0;
 };
 
 bool isWiredProduct(uint16_t productId);
@@ -47,6 +89,9 @@ std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
                                        bool wired);
 std::vector<uint8_t> buildDpiReport(const core::DeviceSettings &settings, bool wired);
 
+// Report 0x0C sync preamble sent before a full settings update.
+std::vector<uint8_t> buildSyncPreambleReport(bool wired);
+
 // Convert a DPI value to the hardware step byte using the documented step
 // curve. Returns 0 for values above the hardware maximum.
 uint8_t encodeDpi(int dpi);
@@ -54,5 +99,26 @@ uint8_t encodeDpi(int dpi);
 // Decode a received battery frame. Returns std::nullopt for frames that do not
 // carry battery information so callers can keep listening.
 std::optional<BatteryReading> decodeBatteryFrame(const uint8_t *bytes, int length);
+
+// Decode the asynchronous write acknowledgment `03 10 50 <status> <report_id>`.
+// Only tag 0x10 is emitted by the R1 2.4 GHz receiver; tag 0x55 is accepted for
+// compatibility with the X11 protocol documentation. Status 0 is success and
+// any non-zero value is a firmware rejection.
+std::optional<WriteAck> decodeWriteAckFrame(const uint8_t *bytes, int length);
+
+// Build the 8-byte Report 0xA0 read-permission request used before reading a
+// firmware feature report with GET_FEATURE.
+std::array<uint8_t, 8> buildQueryPrepReport(uint8_t targetReportId,
+                                            uint8_t targetLength,
+                                            uint8_t argument = 0);
+
+// Check the 8-byte GET_FEATURE(0xA0) reply; `buf[1] == 1` grants one read.
+bool parseQueryReady(const uint8_t *bytes, int length);
+
+// Decode Feature Reports for read-back verification. Each verifies the report
+// header and 16-bit checksum and returns std::nullopt for malformed data.
+std::optional<int> decodePollingReport(const uint8_t *bytes, int length);
+std::optional<ConfigReportState> decodeConfigReport(const uint8_t *bytes, int length);
+std::optional<DpiReportState> decodeDpiReport(const uint8_t *bytes, int length);
 
 } // namespace r1::hardware::protocol

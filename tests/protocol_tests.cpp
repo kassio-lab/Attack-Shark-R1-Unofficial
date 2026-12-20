@@ -155,6 +155,187 @@ void testDpiReport()
     CHECK(special[24] == 0x06);
 }
 
+void testSyncPreamble()
+{
+    const auto wireless = r1::hardware::protocol::buildSyncPreambleReport(false);
+    CHECK(wireless == std::vector<uint8_t>({0x0C, 0x0A, 0x01, 0xFE, 0x01, 0xFE,
+                                             0x00, 0x00, 0x00, 0x00}));
+    const auto wired = r1::hardware::protocol::buildSyncPreambleReport(true);
+    CHECK(wired == std::vector<uint8_t>({0x0C, 0x0A, 0x01, 0xFE, 0x01, 0xFE}));
+}
+
+void testWriteAckDecoding()
+{
+    using r1::hardware::protocol::decodeWriteAckFrame;
+
+    const uint8_t success[] = {0x03, 0x10, 0x50, 0x00, 0x04};
+    const auto ok = decodeWriteAckFrame(success, 5);
+    CHECK(ok.has_value());
+    if (ok) {
+        CHECK(ok->reportId == 0x04);
+        CHECK(ok->success);
+    }
+
+    const uint8_t x11Tag[] = {0x03, 0x55, 0x50, 0x00, 0x06};
+    const auto x11 = decodeWriteAckFrame(x11Tag, 5);
+    CHECK(x11.has_value());
+    if (x11) {
+        CHECK(x11->reportId == 0x06);
+        CHECK(x11->success);
+    }
+
+    const uint8_t rejected[] = {0x03, 0x10, 0x50, 0x01, 0x04};
+    const auto bad = decodeWriteAckFrame(rejected, 5);
+    CHECK(bad.has_value());
+    if (bad) {
+        CHECK(bad->reportId == 0x04);
+        CHECK(!bad->success);
+    }
+
+    const uint8_t battery[] = {0x03, 0x10, 0x40, 0x01, 0x0A};
+    CHECK(!decodeWriteAckFrame(battery, 5).has_value());
+    const uint8_t unknownTag[] = {0x03, 0x20, 0x50, 0x00, 0x04};
+    CHECK(!decodeWriteAckFrame(unknownTag, 5).has_value());
+    CHECK(!decodeWriteAckFrame(success, 4).has_value());
+    CHECK(!decodeWriteAckFrame(nullptr, 0).has_value());
+}
+
+void testQueryHandshake()
+{
+    using r1::hardware::protocol::buildQueryPrepReport;
+    using r1::hardware::protocol::parseQueryReady;
+
+    const auto prep = buildQueryPrepReport(0x04, 0x38, 0x01);
+    const std::array<uint8_t, 8> expectedPrep{{0xA0, 0x04, 0x38, 0x00, 0x01, 0x00, 0x00, 0x00}};
+    CHECK(prep == expectedPrep);
+    const auto profilePrep = buildQueryPrepReport(0x0C, 0x0A, 0x00);
+    const std::array<uint8_t, 8> expectedProfilePrep{{0xA0, 0x0C, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00}};
+    CHECK(profilePrep == expectedProfilePrep);
+
+    const uint8_t ready[] = {0xA0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    const uint8_t notReady[] = {0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    const uint8_t wrongId[] = {0xA1, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    CHECK(parseQueryReady(ready, 8));
+    CHECK(!parseQueryReady(notReady, 8));
+    CHECK(!parseQueryReady(wrongId, 8));
+    CHECK(!parseQueryReady(ready, 1));
+    CHECK(!parseQueryReady(nullptr, 0));
+}
+
+void testReadbackDecoders()
+{
+    using namespace r1::hardware::protocol;
+
+    for (int index = 0; index < 4; ++index) {
+        auto report = buildPollingReport(index);
+        const auto decoded = decodePollingReport(report.data(), static_cast<int>(report.size()));
+        CHECK(decoded.has_value());
+        if (decoded)
+            CHECK(*decoded == index);
+        report[4] = static_cast<uint8_t>(report[4] ^ 0xFF);
+        CHECK(!decodePollingReport(report.data(), static_cast<int>(report.size())).has_value());
+    }
+    const uint8_t badPolling[] = {0x06, 0x09, 0x01, 0x7F, 0x80};
+    CHECK(!decodePollingReport(badPolling, 5).has_value());
+    CHECK(!decodePollingReport(nullptr, 0).has_value());
+
+    auto config = buildConfigReport(2, 7, 12, 16, false);
+    const auto decodedConfig =
+        decodeConfigReport(config.data(), static_cast<int>(config.size()));
+    CHECK(decodedConfig.has_value());
+    if (decodedConfig) {
+        CHECK(decodedConfig->colorMode == 2);
+        CHECK(decodedConfig->sleepHalfMinutes == 14);
+        CHECK(decodedConfig->deepSleepMinutes == 12);
+        CHECK(decodedConfig->keyResponseMs == 16);
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        const auto each = buildConfigReport(mode, 3, 37, 8, mode % 2 == 0);
+        const auto state = decodeConfigReport(each.data(), static_cast<int>(each.size()));
+        CHECK(state.has_value());
+        if (state) {
+            CHECK(state->colorMode == mode);
+            CHECK(state->sleepHalfMinutes == 6);
+            CHECK(state->deepSleepMinutes == 37);
+            CHECK(state->keyResponseMs == 8);
+        }
+    }
+    auto badChecksum = config;
+    badChecksum[12] = static_cast<uint8_t>(badChecksum[12] ^ 0x01);
+    CHECK(!decodeConfigReport(badChecksum.data(), static_cast<int>(badChecksum.size())).has_value());
+    auto badMode = config;
+    badMode[3] = 0x10;
+    int sum = 0;
+    for (int i = 3; i <= 10; ++i)
+        sum += badMode[static_cast<size_t>(i)];
+    badMode[11] = static_cast<uint8_t>((sum >> 8) & 0xff);
+    badMode[12] = static_cast<uint8_t>(sum & 0xff);
+    CHECK(!decodeConfigReport(badMode.data(), static_cast<int>(badMode.size())).has_value());
+    CHECK(!decodeConfigReport(config.data(), 12).has_value());
+
+    r1::core::DeviceSettings settings;
+    auto dpiReport = buildDpiReport(settings, false);
+    const auto decodedDpi =
+        decodeDpiReport(dpiReport.data(), static_cast<int>(dpiReport.size()));
+    CHECK(decodedDpi.has_value());
+    if (decodedDpi) {
+        CHECK(decodedDpi->angleSnap);
+        CHECK(decodedDpi->rippleControl);
+        CHECK(decodedDpi->enabledMask == 0x3F);
+        CHECK(decodedDpi->over12kMask == 0x20);
+        CHECK(decodedDpi->activeStage == 2);
+        const std::array<uint8_t, 6> expectedRegisters{{0x12, 0x1C, 0x38, 0x4B, 0x75, 0x81}};
+        CHECK(decodedDpi->stageRegisters == expectedRegisters);
+        for (int i = 0; i < 6; ++i) {
+            CHECK(!decodedDpi->stageMid[static_cast<size_t>(i)]);
+            CHECK(decodedDpi->stageOver12k[static_cast<size_t>(i)] == (i == 5));
+        }
+    }
+
+    settings.dpiStages = {10000, 10100, 12000, 12001, 20100, 22000};
+    settings.activeStage = 6;
+    if (decodedDpi) {
+        const auto special = buildDpiReport(settings, false);
+        const auto specialState =
+            decodeDpiReport(special.data(), static_cast<int>(special.size()));
+        CHECK(specialState.has_value());
+        if (specialState) {
+            CHECK(specialState->over12kMask == 0x38);
+            CHECK(specialState->activeStage == 6);
+            for (int i = 0; i < 6; ++i) {
+                const int value = settings.dpiStages[static_cast<size_t>(i)];
+                CHECK(specialState->stageMid[static_cast<size_t>(i)]
+                      == (value >= 10100 && value <= 12000));
+                CHECK(specialState->stageOver12k[static_cast<size_t>(i)]
+                      == (value > 12000));
+            }
+        }
+    }
+
+    const auto wiredDpi = buildDpiReport(r1::core::DeviceSettings{}, true);
+    const auto decodedWiredDpi =
+        decodeDpiReport(wiredDpi.data(), static_cast<int>(wiredDpi.size()));
+    CHECK(decodedWiredDpi.has_value());
+    if (decodedWiredDpi) {
+        CHECK(decodedWiredDpi->activeStage == 2);
+        CHECK(decodedWiredDpi->over12kMask == 0x20);
+        CHECK(decodedWiredDpi->stageRegisters[5] == 0x81);
+    }
+
+    auto badDpiChecksum = dpiReport;
+    badDpiChecksum[51] = static_cast<uint8_t>(badDpiChecksum[51] ^ 0x01);
+    CHECK(!decodeDpiReport(badDpiChecksum.data(), static_cast<int>(badDpiChecksum.size())).has_value());
+    auto badDpiMask = dpiReport;
+    badDpiMask[7] = 0x00;
+    sum = 0;
+    for (int i = 3; i <= 49; ++i)
+        sum += badDpiMask[static_cast<size_t>(i)];
+    badDpiMask[50] = static_cast<uint8_t>((sum >> 8) & 0xff);
+    badDpiMask[51] = static_cast<uint8_t>(sum & 0xff);
+    CHECK(!decodeDpiReport(badDpiMask.data(), static_cast<int>(badDpiMask.size())).has_value());
+    CHECK(!decodeDpiReport(dpiReport.data(), 51).has_value());
+}
+
 void testBatteryFrames()
 {
     using r1::hardware::protocol::decodeBatteryFrame;
@@ -229,6 +410,10 @@ void testApplyResultDescriptions()
         ApplyResult::DeviceResolutionFailed,
         ApplyResult::DeviceBusy,
         ApplyResult::TransferFailed,
+        ApplyResult::DeviceRejected,
+        ApplyResult::AcknowledgmentTimeout,
+        ApplyResult::ReadbackFailed,
+        ApplyResult::VerificationFailed,
     };
     for (ApplyResult result : results) {
         const QString text = r1::hardware::describeApplyResult(result);
@@ -249,6 +434,10 @@ int main()
     testConfigReport();
     testDpiCodec();
     testDpiReport();
+    testSyncPreamble();
+    testWriteAckDecoding();
+    testQueryHandshake();
+    testReadbackDecoders();
     testBatteryFrames();
     testControllerErrorPaths();
     testApplyResultDescriptions();

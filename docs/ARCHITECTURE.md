@@ -42,14 +42,14 @@ The current implementation is organized by responsibility rather than by histori
 | --- | --- |
 | `device_discovery.h/.cpp` | libudev enumeration of input nodes, Attack Shark VID/PID matching, name lookup, preferred wired-device selection and node-to-USB resolution. |
 | `usb_transport.h/.cpp` | RAII libusb session: context, device handle, kernel-driver detach/reattach, interface claim, control transfers and interrupt reads. |
-| `protocol.h/.cpp` | Pure report builders, the algorithmic DPI codec, battery-frame decoder and protocol constants. No libusb/udev calls. |
-| `mouse_controller.h/.cpp` | High-level operations: apply a `DeviceSettings` object and read battery state from a device node. Serializes USB access with an in-process mutex and a per-device lock file in `$XDG_RUNTIME_DIR`, so the GUI and the headless helper cannot collide on the same interface. |
+| `protocol.h/.cpp` | Pure report builders, the algorithmic DPI codec, battery-frame decoder, wireless write-ACK decoder, Report `0xA0` query handshake helpers, read-back decoders and protocol constants. No libusb/udev calls. |
+| `mouse_controller.h/.cpp` | High-level operations: apply a `DeviceSettings` object with per-report wireless ACK handling and Report `0xA0` read-back verification, and read battery state from a device node. Serializes USB access with an in-process mutex and a per-device lock file in `$XDG_RUNTIME_DIR`, so the GUI and the headless helper cannot collide on the same interface. |
 
 ### `src/ui`
 
 | File | Responsibility |
 | --- | --- |
-| `main_window.h/.cpp` | Main window, page construction, navigation, battery refresh orchestration, device/profile settings UI, tray behavior and responsive layout. |
+| `main_window.h/.cpp` | Main window, page construction, navigation, background battery/apply orchestration, device/profile settings UI, tray behavior and responsive layout. |
 | `widgets.h/.cpp` | Custom-painted controls, theme metrics, title bar, cards, sliders, toggles, combo boxes and DPI rows. |
 
 ### `src/app` and entry points
@@ -66,12 +66,14 @@ The current implementation is organized by responsibility rather than by histori
 
 ### Applying settings
 
-1. `MainWindow` collects UI values into `core::DeviceSettings` and sanitizes them.
+1. `MainWindow` collects UI values into `core::DeviceSettings` and sanitizes them, then runs the apply on a background `QFutureWatcher` worker so the window remains responsive.
 2. `hardware::applySettings()` resolves the input node to a USB bus/address with libudev.
 3. `UsbSession` opens the device, claims interface 2 and detaches a kernel driver if necessary.
-4. `protocol::buildPollingReport()`, `buildConfigReport()` and `buildDpiReport()` create exact-length reports.
-5. The reports are written with libusb control transfers (`SET_REPORT`, request `0x09`, type `0x21`) with bounded retries.
-6. The session releases the interface, reattaches the kernel driver if needed and closes libusb resources.
+4. `protocol::buildSyncPreambleReport()`, `buildDpiReport()`, `buildConfigReport()` and `buildPollingReport()` create exact-length reports (`0x0C`, `0x04`, `0x05`, `0x06`).
+5. The reports are written with libusb control transfers (`SET_FEATURE`, request `0x09`, type `0x21`). On wireless, each write must be followed by its Interrupt-IN ACK `03 10 50 <status> <id>`; a non-zero status is a rejection and a missing ACK is a timeout.
+
+   On wired hardware (not available for testing here) the reference behavior is up to five attempts with a 200 ms settle delay after an accepted transfer.
+6. The controller reads `0x06`, `0x05` and `0x04` back through the Report `0xA0` permission handshake and verifies the decoded values before returning `ApplyResult::Ok`. The session then releases the interface, reattaches the kernel driver if needed and closes libusb resources.
 
 ### Reading battery state
 
@@ -87,10 +89,10 @@ The current implementation is organized by responsibility rather than by histori
 
 ## Testing strategy
 
-- `tests/protocol_tests.cpp` validates pure protocol encodings, the DPI codec, battery frame decoding and hardware-independent error paths.
+- `tests/protocol_tests.cpp` validates pure protocol encodings, the DPI codec, battery frame decoding, wireless ACK/query/read-back decoding and hardware-independent error paths.
 - `tests/settings_tests.cpp` validates clamping/validation, built-in profiles, QSettings round trips and autostart creation.
 - `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen, including navigation, controls, staged settings, startup integration, responsive layout invariants, button caption widths and the empty device selector state.
-- `tests/hardware_probe.cpp` uses the real libudev/libusb backends. It requires a physical Attack Shark mouse, exits with code 77 when none is present and supports a manual `--apply` write test.
+- `tests/hardware_probe.cpp` uses the real libudev/libusb backends. It requires a physical Attack Shark mouse, exits with code 77 when none is present and supports a manual `--apply` write test; `--apply` succeeds only when every report is acknowledged and the Report `0xA0` read-back matches.
 
 The hardware test does not mock USB traffic. Protocol-only tests exercise pure functions with byte buffers; they do not claim to validate real device communication.
 

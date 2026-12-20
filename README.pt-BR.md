@@ -216,7 +216,7 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-- `r1.protocol` valida a codificação dos relatórios, o codec de DPI, a decodificação de quadros de bateria e caminhos de erro.
+- `r1.protocol` valida a codificação dos relatórios, o codec de DPI, a decodificação de quadros de bateria, ACK/consulta/leitura de retorno e caminhos de erro.
 - `r1.settings` valida limites, perfis, persistência via QSettings e integração de autostart.
 - `r1.ui` exercita a interface Qt offscreen, incluindo controles, configurações em etapas, integração de startup e invariantes de layout responsivo.
 - `r1.hardware.probe` usa os backends reais libudev/libusb. É marcado com o label `hardware`, exige um mouse Attack Shark físico e é ignorado pelo CTest quando nenhum dispositivo está presente.
@@ -227,7 +227,7 @@ Para exercitar manualmente o caminho real de escrita:
 ./build/tests/r1_hardware_probe --apply
 ```
 
-Isso aplica as configurações salvas ao dispositivo detectado. A sonda não simula comunicação USB; testes de protocolo operam apenas sobre buffers de bytes e não representam uma sessão de hardware.
+Isso aplica as configurações salvas ao dispositivo detectado. `--apply` só retorna sucesso quando cada escrita é confirmada por ACK e a leitura de retorno do firmware via Relatório `0xA0` corresponde às configurações salvas. A sonda não simula comunicação USB; testes de protocolo operam apenas sobre buffers de bytes e não representam uma sessão de hardware.
 
 ## Estado atual do desenvolvimento
 

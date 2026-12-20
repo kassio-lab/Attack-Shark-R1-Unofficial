@@ -11,7 +11,9 @@ namespace r1::hardware {
 
 namespace {
 
+constexpr uint8_t kGetReportRequestType = 0xA1;
 constexpr uint8_t kSetReportRequestType = 0x21;
+constexpr uint8_t kGetReportRequest = 0x01;
 constexpr uint8_t kSetReportRequest = 0x09;
 
 } // namespace
@@ -132,24 +134,38 @@ bool UsbSession::sendFeatureReport(uint16_t reportId, const uint8_t *data, std::
     if (!isOpen() || !data || length == 0 || length > 0xffff)
         return false;
 
-    for (int attempt = 0; attempt < protocol::kReportRetries; ++attempt) {
-        const int transferred = libusb_control_transfer(
-            impl_->handle,
-            kSetReportRequestType,
-            kSetReportRequest,
-            reportId,
-            static_cast<uint16_t>(impl_->interfaceNumber),
-            const_cast<uint8_t *>(data),
-            static_cast<uint16_t>(length),
-            protocol::kReportTimeoutMs);
-        if (transferred == static_cast<int>(length))
-            return true;
-        if (attempt + 1 < protocol::kReportRetries) {
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(protocol::kRetryDelayMs));
-        }
-    }
-    return false;
+    const int transferred = libusb_control_transfer(
+        impl_->handle,
+        kSetReportRequestType,
+        kSetReportRequest,
+        reportId,
+        static_cast<uint16_t>(impl_->interfaceNumber),
+        const_cast<uint8_t *>(data),
+        static_cast<uint16_t>(length),
+        protocol::kReportTimeoutMs);
+    return transferred == static_cast<int>(length);
+}
+
+bool UsbSession::getFeatureReport(uint16_t reportId, uint8_t *buffer, std::size_t length,
+                                  int timeoutMs)
+{
+    if (!isOpen() || !buffer || length == 0 || length > 0xffff)
+        return false;
+
+    for (std::size_t i = 0; i < length; ++i)
+        buffer[i] = 0;
+    buffer[0] = static_cast<uint8_t>(reportId & 0xff);
+
+    const int transferred = libusb_control_transfer(
+        impl_->handle,
+        kGetReportRequestType,
+        kGetReportRequest,
+        reportId,
+        static_cast<uint16_t>(impl_->interfaceNumber),
+        buffer,
+        static_cast<uint16_t>(length),
+        timeoutMs);
+    return transferred == static_cast<int>(length);
 }
 
 InterruptStatus UsbSession::readInterrupt(uint8_t endpoint, uint8_t *buffer, int capacity,

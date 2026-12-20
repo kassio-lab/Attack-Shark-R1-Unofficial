@@ -66,5 +66,9 @@ int main(int argc, char **argv)
     std::printf("Write test result: %s (rc=%d)\n",
                 r1::hardware::describeApplyResult(result).toUtf8().constData(),
                 static_cast<int>(result));
+    if (result == r1::hardware::ApplyResult::Ok) {
+        std::printf("The receiver acknowledged every report and the Report 0xA0 "
+                    "read-back matched the saved settings.\n");
+    }
     return result == r1::hardware::ApplyResult::Ok ? 0 : 1;
 }

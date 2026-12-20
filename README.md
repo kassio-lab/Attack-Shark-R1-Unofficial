@@ -216,7 +216,7 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-- `r1.protocol` validates report encoding, the DPI codec, battery-frame decoding and error paths.
+- `r1.protocol` validates report encoding, the DPI codec, battery-frame decoding, wireless ACK/query/read-back decoding and error paths.
 - `r1.settings` validates clamping, profiles, QSettings persistence and autostart integration.
 - `r1.ui` exercises the Qt interface offscreen, including controls, staged settings, startup integration and responsive layout invariants.
 - `r1.hardware.probe` uses the real libudev/libusb backends. It is marked with the `hardware` label, requires a physical Attack Shark mouse, and is skipped by CTest when no device is present.
@@ -227,7 +227,7 @@ To exercise the real write path manually:
 ./build/tests/r1_hardware_probe --apply
 ```
 
-This applies the currently saved settings to the detected device. The probe does not simulate USB communication; protocol-only tests operate on byte buffers and do not claim to represent a hardware session.
+This applies the currently saved settings to the detected device. `--apply` succeeds only when every write is acknowledged and the firmware read-back through Report `0xA0` matches the saved settings. The probe does not simulate USB communication; protocol-only tests operate on byte buffers and do not claim to represent a hardware session.
 
 ## Development status
 

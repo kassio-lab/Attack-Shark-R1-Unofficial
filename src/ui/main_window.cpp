@@ -130,21 +130,6 @@ QString scrollBarStyle(int width, int minHeight, int radius)
         .arg(width).arg(minHeight).arg(radius);
 }
 
-// Shows a wait cursor for the duration of the enclosing scope. Restoring in a
-// destructor keeps the cursor correct on every early return.
-class BusyCursor
-{
-public:
-    explicit BusyCursor(Qt::CursorShape shape = Qt::WaitCursor)
-    {
-        QGuiApplication::setOverrideCursor(shape);
-    }
-    ~BusyCursor() { QGuiApplication::restoreOverrideCursor(); }
-
-    BusyCursor(const BusyCursor &) = delete;
-    BusyCursor &operator=(const BusyCursor &) = delete;
-};
-
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
@@ -1049,34 +1034,98 @@ void MainWindow::onDpiRowSelected(int index)
 
 void MainWindow::onApplyClicked()
 {
+    if (m_applyWatcher)
+        return;
     if (m_currentDevicePath.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("Error"),
                              QStringLiteral("No device selected. Open Settings to choose a device."));
         return;
     }
 
-    const core::DeviceSettings settings = collectSettings();
-    // The write path takes a few hundred milliseconds (report spacing plus USB
-    // transfers), so show that the click is being worked on. The guard ends
-    // before the dialogs below, so the wait cursor never covers them.
-    hardware::ApplyResult result;
-    {
-        const BusyCursor busy;
-        result = hardware::applySettings(m_currentDevicePath, settings);
+    startApply(m_currentDevicePath, collectSettings());
+}
+
+void MainWindow::setApplyControlsEnabled(bool enabled)
+{
+    const char *names[] = {
+        "performanceApplyButton",
+        "powerApplyButton",
+        "profileApplyButton",
+    };
+    for (const char *name : names) {
+        if (auto *button = findChild<QPushButton *>(QString::fromLatin1(name)))
+            button->setEnabled(enabled);
     }
+}
+
+void MainWindow::startApply(const QString &devicePath,
+                            const core::DeviceSettings &settings,
+                            const QString &profileName)
+{
+    if (m_applyWatcher)
+        return;
+
+    m_applyDevicePath = devicePath;
+    m_applySettings = settings;
+    m_applyProfileName = profileName;
+    setApplyControlsEnabled(false);
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+
+    // The firmware only commits a wireless Report once its ACK is read back
+    // (and closing the interface before the final ACK loses that report), so
+    // the write session can take seconds. Run it off the window thread and
+    // keep the UI responsive, matching the background battery reads.
+    m_applyWatcher = new QFutureWatcher<hardware::ApplyResult>(this);
+    connect(m_applyWatcher, &QFutureWatcher<hardware::ApplyResult>::finished,
+            this, &MainWindow::onApplyFinished);
+    m_applyWatcher->setFuture(QtConcurrent::run([devicePath, settings]() {
+        return hardware::applySettings(devicePath, settings,
+                                       hardware::kHeadlessApplyWaitMs);
+    }));
+}
+
+void MainWindow::onApplyFinished()
+{
+    if (!m_applyWatcher)
+        return;
+
+    const hardware::ApplyResult result = m_applyWatcher->result();
+    m_applyWatcher->deleteLater();
+    m_applyWatcher = nullptr;
+    QGuiApplication::restoreOverrideCursor();
+    setApplyControlsEnabled(true);
+
+    const QString devicePath = m_applyDevicePath;
+    const core::DeviceSettings settings = m_applySettings;
+    const QString profileName = m_applyProfileName;
+    m_applyDevicePath.clear();
+    m_applyProfileName.clear();
+
     if (result != hardware::ApplyResult::Ok) {
+        const QString context = profileName.isEmpty()
+            ? QStringLiteral("settings")
+            : QStringLiteral("profile \"%1\"").arg(profileName);
         QMessageBox::warning(
             this, QStringLiteral("Error"),
-            QStringLiteral("Failed to apply settings to %1: %2.")
-                .arg(m_currentDevicePath, hardware::describeApplyResult(result)));
+            QStringLiteral("Failed to apply %1 to %2: %3.")
+                .arg(context, devicePath, hardware::describeApplyResult(result)));
         return;
     }
 
-    saveSettings();
+    if (!profileName.isEmpty()) {
+        m_store.saveDeviceSettings(settings);
+        applySettingsToUi(settings);
+        QMessageBox::information(
+            this, QStringLiteral("Success"),
+            QStringLiteral("Profile \"%1\" applied to %2.").arg(profileName, devicePath));
+        return;
+    }
+
+    m_store.saveDeviceSettings(settings);
     updateValueLabels();
     showDpiToast(settings.dpiStages[settings.activeStage - 1]);
     QMessageBox::information(this, QStringLiteral("Success"),
-                             QStringLiteral("Settings applied to %1.").arg(m_currentDevicePath));
+                             QStringLiteral("Settings applied to %1.").arg(devicePath));
 }
 
 // ---------------------------------------------------------------------------
@@ -1150,6 +1199,9 @@ void MainWindow::onRefreshDevicesClicked()
 
 void MainWindow::onApplyProfileClicked()
 {
+    if (m_applyWatcher)
+        return;
+
     const core::BuiltInProfile *profile =
         core::findBuiltInProfile(m_profileCombo ? m_profileCombo->currentText() : QString());
     if (!profile)
@@ -1166,25 +1218,7 @@ void MainWindow::onApplyProfileClicked()
     }
 
     const core::DeviceSettings updated = core::applyProfile(collectSettings(), *profile);
-    hardware::ApplyResult result;
-    {
-        const BusyCursor busy;
-        result = hardware::applySettings(devicePath, updated);
-    }
-    if (result != hardware::ApplyResult::Ok) {
-        QMessageBox::warning(
-            this, QStringLiteral("Error"),
-            QStringLiteral("Failed to apply profile \"%1\" to %2: %3.")
-                .arg(profile->name, devicePath, hardware::describeApplyResult(result)));
-        return;
-    }
-
-    m_store.saveDeviceSettings(updated);
-    applySettingsToUi(updated);
-
-    QMessageBox::information(this, QStringLiteral("Success"),
-                             QStringLiteral("Profile \"%1\" applied to %2.")
-                                 .arg(profile->name, devicePath));
+    startApply(devicePath, updated, profile->name);
 }
 
 void MainWindow::onSettingsOkClicked()

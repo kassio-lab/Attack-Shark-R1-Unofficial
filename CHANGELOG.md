@@ -6,6 +6,54 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [pre-release versioning](https://semver.org/) while it is
 pre-1.0.
 
+## [Unreleased]
+
+### Added
+- Wireless feature writes now wait for the receiver's Interrupt-IN
+  acknowledgment `03 10 50 <status> <id>` after every report, ignoring
+  interleaved battery/event frames. A non-zero status is surfaced as a device
+  rejection; a missing ACK is surfaced as a timeout instead of reporting
+  success.
+- Full settings updates include the Report `0x0C` profile-sync preamble before
+  `0x04`, `0x05` and `0x06`.
+- Post-write verification reads back `0x06`, `0x05` and `0x04` through the
+  Report `0xA0` handshake and compares every encoded field with the requested
+  settings; mismatches report a clear verification error.
+- ACK timeout, device rejection, read-back failure and verification
+  mismatch results have human-readable messages in the GUI and helper.
+- Protocol unit tests cover ACK decoding, the `0xA0` query handshake, `0x0C`
+  preamble construction and read-back decoders.
+
+### Changed
+- Settings Apply in the GUI runs on a background worker while the Apply buttons
+  are disabled and a wait cursor is shown, so the longer ACK/read-back session
+  does not freeze the window. The Apply path saves the applied settings only
+  after a successful hardware apply and shows the specific failure otherwise.
+- Hardware validation now records firmware-confirmed reads for all four polling
+  rates (125/250/500/1000 Hz), all four LED modes, and boundary DPI stages
+  including the mid-range (`10100..12000`) and over-12k flags.
+- `r1_hardware_probe --apply` now succeeds only when the receiver acknowledged
+  every report and the Report `0xA0` read-back matched the saved settings.
+- Updated `README.md` and `README.pt-BR.md` test descriptions for the
+  verification path.
+
+### Fixed
+- DPI, Angle Snap and Ripple Control writes were lost on wireless hardware
+  because the previous implementation closed the USB interface immediately
+  after the last `SET_FEATURE` without waiting for its ACK; only reports whose
+  ACKs happened to arrive during fixed delays took effect.
+- The controller no longer relies on a fixed 300 ms spacing between reports or
+  treats transfer submission alone as success.
+
+### Documentation
+- Rewrote `docs/HARDWARE-VALIDATION.md` with per-function status labels
+  (`FUNCIONA`, `PARCIAL`, `NÃO FUNCIONA`, `NÃO VALIDADA`), the root-cause
+  evidence, reproduced ACK/read-back logs and the remaining physical-effect
+  checks. Corrected the earlier statement that the app never issues
+  `GET_FEATURE` (it now does so through Report `0xA0`).
+- Updated `docs/ARCHITECTURE.md` for the write/ACK/read-back flow and
+  background apply worker.
+
 ## [0.1.0-alpha.1] - 2026-12-19
 
 First public pre-release. This is an independent, MIT-licensed implementation;

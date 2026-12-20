@@ -6,10 +6,14 @@
 #include "hardware/usb_transport.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <QFileInfo>
 
@@ -38,11 +42,6 @@ std::atomic<int> &pendingWriters()
 {
     static std::atomic<int> count{0};
     return count;
-}
-
-void waitBetweenReports()
-{
-    std::this_thread::sleep_for(std::chrono::milliseconds(protocol::kCommandSpacingMs));
 }
 
 // The GUI and the headless helper are separate processes, so the in-process
@@ -106,6 +105,223 @@ private:
     int m_fd = -1;
 };
 
+enum class WriteStatus {
+    Ok,
+    Rejected,
+    Timeout,
+    TransportError,
+};
+
+enum class VerifyStatus {
+    Ok,
+    ReadbackFailed,
+    Mismatch,
+};
+
+long long monotonicMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+void sleepMilliseconds(int milliseconds)
+{
+    if (milliseconds > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+    }
+}
+
+void drainStaleInterruptFrames(UsbSession &session)
+{
+    for (int i = 0; i < protocol::kStaleFrameDrainLimit; ++i) {
+        uint8_t buffer[protocol::kBatteryPacketSize] = {};
+        int bytesRead = 0;
+        const InterruptStatus status = session.readInterrupt(
+            protocol::kInterruptEndpoint, buffer, protocol::kBatteryPacketSize, 1,
+            bytesRead);
+        if (status != InterruptStatus::Data || bytesRead <= 0)
+            break;
+    }
+}
+
+WriteStatus sendWirelessReport(UsbSession &session, uint16_t reportId,
+                               const std::vector<uint8_t> &report)
+{
+    const uint8_t expectedReportId = static_cast<uint8_t>(reportId & 0xff);
+    bool everSent = false;
+
+    for (int attempt = 0; attempt < protocol::kWirelessAckAttempts; ++attempt) {
+        // Clear stale battery/event frames (and any unread ACK left by an
+        // earlier, interrupted process) before the device sees a new command.
+        drainStaleInterruptFrames(session);
+
+        const bool sent = session.sendFeatureReport(reportId, report.data(), report.size());
+        if (sent) {
+            everSent = true;
+            const long long deadline =
+                monotonicMs() + protocol::kWirelessAckTimeoutMs;
+            for (;;) {
+                const int remaining = static_cast<int>(deadline - monotonicMs());
+                if (remaining <= 0)
+                    break;
+
+                uint8_t buffer[protocol::kBatteryPacketSize] = {};
+                int bytesRead = 0;
+                const int slice = std::min(remaining, 100);
+                const InterruptStatus status = session.readInterrupt(
+                    protocol::kInterruptEndpoint, buffer,
+                    protocol::kBatteryPacketSize, slice, bytesRead);
+                if (status == InterruptStatus::Error)
+                    break;
+                if (status != InterruptStatus::Data || bytesRead <= 0)
+                    continue;
+
+                const std::optional<protocol::WriteAck> ack =
+                    protocol::decodeWriteAckFrame(buffer, bytesRead);
+                if (!ack || ack->reportId != expectedReportId)
+                    continue;
+                return ack->success ? WriteStatus::Ok : WriteStatus::Rejected;
+            }
+        }
+
+        if (attempt + 1 < protocol::kWirelessAckAttempts)
+            sleepMilliseconds(protocol::kWirelessRetryDelayMs);
+    }
+
+    return everSent ? WriteStatus::Timeout : WriteStatus::TransportError;
+}
+
+WriteStatus sendWiredReport(UsbSession &session, uint16_t reportId,
+                            const std::vector<uint8_t> &report)
+{
+    for (int attempt = 0; attempt < protocol::kWiredWriteAttempts; ++attempt) {
+        if (session.sendFeatureReport(reportId, report.data(), report.size())) {
+            sleepMilliseconds(protocol::kWiredWriteDelayMs);
+            return WriteStatus::Ok;
+        }
+        if (attempt + 1 < protocol::kWiredWriteAttempts)
+            sleepMilliseconds(protocol::kWiredWriteDelayMs);
+    }
+    return WriteStatus::TransportError;
+}
+
+WriteStatus sendSynchronizedReport(UsbSession &session, bool wired,
+                                   uint16_t reportId,
+                                   const std::vector<uint8_t> &report)
+{
+    return wired ? sendWiredReport(session, reportId, report)
+                 : sendWirelessReport(session, reportId, report);
+}
+
+// Read a firmware feature report through the Report 0xA0 permission handshake.
+// The wireless receiver only grants one GET_FEATURE read per accepted 0xA0
+// command, so each attempt re-sends the preamble and checks the grant once.
+bool queryFeatureReport(UsbSession &session, bool wired, uint8_t targetReportId,
+                        int targetLength, uint8_t argument,
+                        std::vector<uint8_t> &result)
+{
+    static constexpr std::array<int, 5> kWiredSettleMs{{50, 100, 100, 100, 100}};
+    static constexpr std::array<int, 5> kWirelessSettleMs{{60, 200, 500, 500, 500}};
+    const auto &settle = wired ? kWiredSettleMs : kWirelessSettleMs;
+    const int retryBackoffMs = wired ? 40 : 50;
+
+    // The Windows software advertises 0x38/0x0F on the first attempts even
+    // when the wired target report is shorter; the final attempt uses the
+    // target's actual length.
+    const int wireLength = targetReportId == 0x05
+                               ? 0x0F
+                               : (targetReportId == 0x04 ? 0x38 : targetLength);
+
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (attempt > 0)
+            sleepMilliseconds(retryBackoffMs);
+
+        const uint8_t prepLength = static_cast<uint8_t>(
+            attempt == 4 ? targetLength : wireLength);
+        const std::array<uint8_t, 8> prep = protocol::buildQueryPrepReport(
+            targetReportId, prepLength, argument);
+        if (!session.sendFeatureReport(protocol::kReportIdQueryPrep, prep.data(),
+                                       prep.size())) {
+            continue;
+        }
+
+        sleepMilliseconds(settle[static_cast<size_t>(attempt)]);
+
+        uint8_t ready[8] = {};
+        if (!session.getFeatureReport(protocol::kReportIdQueryPrep, ready,
+                                      sizeof ready, protocol::kReportTimeoutMs)) {
+            continue;
+        }
+        if (!protocol::parseQueryReady(ready, static_cast<int>(sizeof ready)))
+            continue;
+
+        sleepMilliseconds(5);
+        result.assign(static_cast<size_t>(targetLength), 0);
+        const uint16_t getReportId =
+            static_cast<uint16_t>(0x0300u | targetReportId);
+        if (!session.getFeatureReport(getReportId, result.data(), result.size(),
+                                      protocol::kReportTimeoutMs)) {
+            continue;
+        }
+        if (result[0] == targetReportId)
+            return true;
+    }
+    return false;
+}
+
+VerifyStatus verifyAppliedSettings(UsbSession &session, bool wired,
+                                   const core::DeviceSettings &settings)
+{
+    std::vector<uint8_t> buffer;
+
+    if (!queryFeatureReport(session, wired, 0x06, 9, 1, buffer))
+        return VerifyStatus::ReadbackFailed;
+    const std::optional<int> polling =
+        protocol::decodePollingReport(buffer.data(), static_cast<int>(buffer.size()));
+    if (!polling || *polling != settings.pollingRate)
+        return VerifyStatus::Mismatch;
+
+    if (!queryFeatureReport(session, wired, 0x05, wired ? 13 : 15, 1, buffer))
+        return VerifyStatus::ReadbackFailed;
+    const std::optional<protocol::ConfigReportState> config =
+        protocol::decodeConfigReport(buffer.data(), static_cast<int>(buffer.size()));
+    if (!config)
+        return VerifyStatus::Mismatch;
+    if (config->colorMode != settings.colorMode
+        || config->sleepHalfMinutes != settings.sleepMinutes * 2
+        || config->deepSleepMinutes != settings.deepSleepMinutes
+        || config->keyResponseMs != settings.keyResponseMs) {
+        return VerifyStatus::Mismatch;
+    }
+
+    if (!queryFeatureReport(session, wired, 0x04, wired ? 52 : 56, 1, buffer))
+        return VerifyStatus::ReadbackFailed;
+    const std::optional<protocol::DpiReportState> dpi =
+        protocol::decodeDpiReport(buffer.data(), static_cast<int>(buffer.size()));
+    if (!dpi)
+        return VerifyStatus::Mismatch;
+    if (dpi->angleSnap != settings.angleSnap
+        || dpi->rippleControl != settings.rippleControl
+        || dpi->enabledMask != 0x3F
+        || dpi->activeStage != settings.activeStage) {
+        return VerifyStatus::Mismatch;
+    }
+    for (int i = 0; i < core::DeviceSettings::kDpiStageCount; ++i) {
+        const int value = settings.dpiStages[static_cast<size_t>(i)];
+        const uint8_t expectedRegister = protocol::encodeDpi(value);
+        const bool expectedMid = value >= 10100 && value <= 12000;
+        const bool expectedOver12k = value > 12000;
+        if (expectedRegister == 0
+            || dpi->stageRegisters[static_cast<size_t>(i)] != expectedRegister
+            || dpi->stageMid[static_cast<size_t>(i)] != expectedMid
+            || dpi->stageOver12k[static_cast<size_t>(i)] != expectedOver12k) {
+            return VerifyStatus::Mismatch;
+        }
+    }
+    return VerifyStatus::Ok;
+}
+
 } // namespace
 
 ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &settings,
@@ -125,8 +341,8 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     // Another process (the GUI, or the helper while the GUI is open) may hold
     // the interface for a moment, for example during a background battery read.
     // Wait for it, then report a clear error instead of a generic transfer
-    // failure. The wait is bounded by the caller because the GUI runs this on
-    // its window thread.
+    // failure. The wait is bounded by the caller so a busy interface cannot
+    // block indefinitely.
     DeviceLock crossProcessLock;
     if (!crossProcessLock.acquire(*location, crossProcessWaitMs))
         return ApplyResult::DeviceBusy;
@@ -140,23 +356,40 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     if (openStatus != OpenStatus::Ok)
         return ApplyResult::TransferFailed;
 
-    const std::vector<uint8_t> polling = protocol::buildPollingReport(settings.pollingRate);
-    const bool pollingOk = session.sendFeatureReport(protocol::kReportIdPolling,
-                                                     polling.data(), polling.size());
-    waitBetweenReports();
-
+    const std::vector<uint8_t> sync = protocol::buildSyncPreambleReport(wired);
+    const std::vector<uint8_t> dpi = protocol::buildDpiReport(settings, wired);
     const std::vector<uint8_t> config = protocol::buildConfigReport(
         settings.colorMode, settings.sleepMinutes,
         settings.deepSleepMinutes, settings.keyResponseMs, wired);
-    const bool configOk = session.sendFeatureReport(protocol::kReportIdConfig,
-                                                    config.data(), config.size());
-    waitBetweenReports();
+    const std::vector<uint8_t> polling = protocol::buildPollingReport(settings.pollingRate);
 
-    const std::vector<uint8_t> dpi = protocol::buildDpiReport(settings, wired);
-    const bool dpiOk = session.sendFeatureReport(protocol::kReportIdDpi,
-                                                 dpi.data(), dpi.size());
+    // The profile-sync preamble is sent first, followed by the three setting
+    // reports. On wireless every report must be acknowledged with status 0;
+    // closing the interface before the final ACK loses that report.
+    const std::array<std::pair<uint16_t, const std::vector<uint8_t> *>, 4> reports{{
+        {protocol::kReportIdSync, &sync},
+        {protocol::kReportIdDpi, &dpi},
+        {protocol::kReportIdConfig, &config},
+        {protocol::kReportIdPolling, &polling},
+    }};
+    for (const auto &entry : reports) {
+        const WriteStatus status =
+            sendSynchronizedReport(session, wired, entry.first, *entry.second);
+        if (status == WriteStatus::Rejected)
+            return ApplyResult::DeviceRejected;
+        if (status == WriteStatus::Timeout)
+            return ApplyResult::AcknowledgmentTimeout;
+        if (status != WriteStatus::Ok)
+            return ApplyResult::TransferFailed;
+    }
 
-    return (pollingOk && configOk && dpiOk) ? ApplyResult::Ok : ApplyResult::TransferFailed;
+    const VerifyStatus verify = verifyAppliedSettings(session, wired, settings);
+    if (verify == VerifyStatus::ReadbackFailed)
+        return ApplyResult::ReadbackFailed;
+    if (verify == VerifyStatus::Mismatch)
+        return ApplyResult::VerificationFailed;
+
+    return ApplyResult::Ok;
 }
 
 protocol::BatteryReading readBattery(const QString &devnode)
@@ -235,6 +468,14 @@ QString describeApplyResult(ApplyResult result)
         return QStringLiteral("Device busy — another Attack Shark tool is using it, try again");
     case ApplyResult::TransferFailed:
         return QStringLiteral("USB transfer failed");
+    case ApplyResult::DeviceRejected:
+        return QStringLiteral("Mouse rejected the settings (firmware status non-zero)");
+    case ApplyResult::AcknowledgmentTimeout:
+        return QStringLiteral("Mouse did not acknowledge the settings — wake the mouse and try again");
+    case ApplyResult::ReadbackFailed:
+        return QStringLiteral("Could not read settings back from the mouse to verify them");
+    case ApplyResult::VerificationFailed:
+        return QStringLiteral("Settings were not confirmed by the mouse (read-back mismatch)");
     }
     return QStringLiteral("Unknown error");
 }

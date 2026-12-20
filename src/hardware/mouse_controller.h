@@ -14,14 +14,19 @@ enum class ApplyResult {
     DeviceResolutionFailed = -3,
     DeviceBusy = -4,
     TransferFailed = -5,
+    DeviceRejected = -6,
+    AcknowledgmentTimeout = -7,
+    ReadbackFailed = -8,
+    VerificationFailed = -9,
 };
 
 // How long a caller is willing to wait for another process to release the USB
 // interface before giving up with ApplyResult::DeviceBusy.
 //
-// The GUI calls this from the window thread, so its wait must stay short enough
-// that a click never freezes the interface; the headless helper has no UI and
-// can afford to wait for a GUI background read to finish.
+// kGuiApplyWaitMs is the conservative default for callers that must stay
+// short (for example a caller on a UI thread); this application's GUI runs
+// Apply on a worker thread and uses kHeadlessApplyWaitMs, matching the
+// headless helper so either can wait for the other's battery read.
 constexpr int kGuiApplyWaitMs = 2000;
 constexpr int kHeadlessApplyWaitMs = 9000;
 

@@ -4,6 +4,7 @@
 #include "core/profile_catalog.h"
 #include "core/settings_store.h"
 #include "hardware/device_discovery.h"
+#include "hardware/mouse_controller.h"
 #include "hardware/protocol.h"
 
 #include <QFutureWatcher>
@@ -49,6 +50,7 @@ protected:
 
 private slots:
     void onBatteryReady();
+    void onApplyFinished();
     void onTrayActivated(QSystemTrayIcon::ActivationReason reason);
     void onShowHideTriggered();
     void onQuitTriggered();
@@ -83,6 +85,9 @@ private:
     void saveSettings();
     core::DeviceSettings collectSettings() const;
     void applySettingsToUi(const core::DeviceSettings &settings);
+    void startApply(const QString &devicePath, const core::DeviceSettings &settings,
+                    const QString &profileName = QString());
+    void setApplyControlsEnabled(bool enabled);
     void updateValueLabels();
     void updateActiveColorLabel();
     void applyDpiSelection(int activeStage);
@@ -140,6 +145,10 @@ private:
     core::SettingsStore m_store;
     QString m_currentDevicePath;
     QFutureWatcher<hardware::protocol::BatteryReading> *m_batteryWatcher = nullptr;
+    QFutureWatcher<hardware::ApplyResult> *m_applyWatcher = nullptr;
+    QString m_applyDevicePath;
+    core::DeviceSettings m_applySettings;
+    QString m_applyProfileName;
     QTimer *m_batteryRefreshTimer = nullptr;
     bool m_batteryReadQuiet = false;
     QString m_pendingBatteryPath;
