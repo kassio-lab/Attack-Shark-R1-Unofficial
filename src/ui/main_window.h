@@ -15,9 +15,13 @@
 #include <QSystemTrayIcon>
 #include <QTimer>
 
+#include <functional>
+#include <optional>
+
 class QCloseEvent;
 class QLabel;
 class QMenu;
+class QPushButton;
 class QScrollArea;
 class QStackedWidget;
 class CardWidget;
@@ -42,6 +46,27 @@ public:
 
     void setCurrentPage(int index);
     int currentPage() const;
+
+    // Test seam: replaces the hardware write used by Apply with a caller-supplied
+    // function, so the persistence rules (store only after ApplyResult::Ok,
+    // never on failure/rollback) can be exercised without a mouse. Passing an
+    // empty function restores the real implementation. Never used by the app.
+    using ApplyImplementation =
+        std::function<hardware::ApplyResult(const QString &, const core::DeviceSettings &)>;
+    void setApplyImplementationForTests(ApplyImplementation implementation);
+
+    // Test seam: runs a full Apply cycle (start, run, finish) synchronously and
+    // returns the result the UI acted on. Requires the seam above.
+    hardware::ApplyResult runApplyForTests(const QString &devicePath,
+                                           const core::DeviceSettings &settings,
+                                           const QString &profileName = QString());
+
+    // Test helpers exposing observable state without reaching into widgets.
+    core::DeviceSettings appliedSettingsForTests() const { return m_appliedSettings; }
+    core::DeviceSettings storedSettingsForTests() const;
+    bool isApplyingForTests() const { return m_applyWatcher != nullptr; }
+    QString lastApplyDialogTitleForTests() const { return m_lastApplyDialogTitle; }
+    QString lastApplyDialogTextForTests() const { return m_lastApplyDialogText; }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -82,7 +107,10 @@ private:
     void loadDeviceAndBattery(const QString &devicePath, bool quiet = false);
     void startBatteryRead(const QString &devicePath, bool quiet);
     void loadSettings();
-    void saveSettings();
+    // Persists only application preferences (selected device, Show All, tray,
+    // autostart). Hardware settings are stored exclusively after a confirmed
+    // apply, never from the editors.
+    void savePreferences();
     core::DeviceSettings collectSettings() const;
     void applySettingsToUi(const core::DeviceSettings &settings);
     void startApply(const QString &devicePath, const core::DeviceSettings &settings,
@@ -95,9 +123,12 @@ private:
 
     void populateDevices(bool allDevices, const QString &preferredPath = QString());
     QString selectedDevicePath() const;
+    bool selectedDeviceIsAuthorized() const;
+    void updateDeviceAuthorizationState();
     void refreshSettingsPageFromStorage();
 
     void showDpiToast(int dpi);
+    void showApplyDialog(bool warning, const QString &title, const QString &text);
     void setupSystemTray();
     void setTrayEnabled(bool enabled);
 
@@ -137,6 +168,8 @@ private:
     // Settings page
     StyledComboBox *m_deviceCombo = nullptr;
     ToggleSwitch *m_showAllToggle = nullptr;
+    QLabel *m_deviceAuthorizationLabel = nullptr;
+    QPushButton *m_readFromMouseButton = nullptr;
     StyledComboBox *m_profileCombo = nullptr;
     ToggleSwitch *m_minimizeTrayToggle = nullptr;
     ToggleSwitch *m_startupToggle = nullptr;
@@ -144,11 +177,22 @@ private:
 
     core::SettingsStore m_store;
     QString m_currentDevicePath;
+    // Last settings the mouse confirmed with ApplyResult::Ok. This is the only
+    // thing the UI persists and the value Cancel restores, so an edited but
+    // unapplied form is never written to disk or treated as device state.
+    core::DeviceSettings m_appliedSettings;
+    ApplyImplementation m_applyImplementation;
     QFutureWatcher<hardware::protocol::BatteryReading> *m_batteryWatcher = nullptr;
     QFutureWatcher<hardware::ApplyResult> *m_applyWatcher = nullptr;
     QString m_applyDevicePath;
     core::DeviceSettings m_applySettings;
     QString m_applyProfileName;
+    bool m_quitAfterApply = false;
+    // Result and modal dialog of the last finished apply, readable by the test
+    // entry point after the watcher has been destroyed.
+    hardware::ApplyResult m_lastApplyResult = hardware::ApplyResult::Ok;
+    QString m_lastApplyDialogTitle;
+    QString m_lastApplyDialogText;
     QTimer *m_batteryRefreshTimer = nullptr;
     bool m_batteryReadQuiet = false;
     QString m_pendingBatteryPath;

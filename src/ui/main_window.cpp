@@ -12,6 +12,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QElapsedTimer>
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
@@ -923,7 +924,11 @@ void MainWindow::showEvent(QShowEvent *event)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    saveSettings();
+    // Closing the window closes the application, so only preferences are
+    // saved. Unapplied edits in the DPI/performance editors are discarded:
+    // persisting them here is what previously made the helper re-apply values
+    // the mouse had never accepted.
+    savePreferences();
 
     if (m_tray && m_tray->isVisible()) {
         hide();
@@ -956,10 +961,25 @@ void MainWindow::setToggleSilently(ToggleSwitch *toggle, bool checked)
 
 void MainWindow::loadSettings()
 {
-    applySettingsToUi(m_store.loadDeviceSettings());
+    // m_appliedSettings mirrors what the mouse last confirmed: on startup that
+    // is the persisted store (written only after a confirmed apply).
+    m_appliedSettings = m_store.loadDeviceSettings();
+    applySettingsToUi(m_appliedSettings);
     m_lastKnownBatteryPercent = m_store.lastKnownBatteryPercent();
 
     QString devPath = m_store.loadPreferences().devicePath;
+    // Only a supported Attack Shark node may become the active device. If the
+    // saved path is an existing device that is not an Attack Shark mouse (for
+    // example picked through "Show All"), it is dropped and the preferred
+    // Attack Shark mouse is used instead. A path that no longer resolves is
+    // kept as-is: Apply reports the resolution failure instead of silently
+    // switching to some other device.
+    if (!devPath.isEmpty()) {
+        const std::optional<hardware::UsbLocation> location =
+            hardware::resolveUsbLocation(devPath);
+        if (location && !hardware::isAuthorizedDevice(*location))
+            devPath.clear();
+    }
     if (devPath.isEmpty())
         devPath = hardware::findPreferredAttackSharkDevice();
     if (!devPath.isEmpty()) {
@@ -968,9 +988,29 @@ void MainWindow::loadSettings()
     }
 }
 
-void MainWindow::saveSettings()
+void MainWindow::savePreferences()
 {
-    m_store.saveDeviceSettings(collectSettings());
+    core::AppPreferences preferences = m_store.loadPreferences();
+    const QString chosen = selectedDevicePath();
+    if (!chosen.isEmpty())
+        preferences.devicePath = chosen;
+    else if (!m_currentDevicePath.isEmpty())
+        preferences.devicePath = m_currentDevicePath;
+    if (m_showAllToggle)
+        preferences.allDevices = m_showAllToggle->isChecked();
+    if (m_minimizeTrayToggle)
+        preferences.minimizeToTray = m_minimizeTrayToggle->isChecked();
+    m_store.savePreferences(preferences);
+}
+
+core::DeviceSettings MainWindow::storedSettingsForTests() const
+{
+    return m_store.loadDeviceSettings();
+}
+
+void MainWindow::setApplyImplementationForTests(ApplyImplementation implementation)
+{
+    m_applyImplementation = std::move(implementation);
 }
 
 core::DeviceSettings MainWindow::collectSettings() const
@@ -1056,6 +1096,24 @@ void MainWindow::onApplyClicked()
         return;
     }
 
+    // Never send a write to a device the user picked through "Show All" that is
+    // not a supported Attack Shark mouse. A path that does not resolve at all
+    // is left to applySettings(), which reports the usual resolution failure.
+    // The injected test implementation replaces the hardware write entirely.
+    if (!m_applyImplementation) {
+        const std::optional<hardware::UsbLocation> location =
+            hardware::resolveUsbLocation(m_currentDevicePath);
+        if (location && !hardware::isAuthorizedDevice(*location)) {
+            QMessageBox::warning(
+                this, QStringLiteral("Unsupported device"),
+                QStringLiteral("\"%1\" is not a supported Attack Shark mouse "
+                               "(expected 1d57:fa60, 1d57:fa61 or 1d57:fa55). "
+                               "Nothing was sent.")
+                    .arg(m_currentDevicePath));
+            return;
+        }
+    }
+
     startApply(m_currentDevicePath, collectSettings());
 }
 
@@ -1085,6 +1143,19 @@ void MainWindow::startApply(const QString &devicePath,
     setApplyControlsEnabled(false);
     QGuiApplication::setOverrideCursor(Qt::WaitCursor);
 
+    const ApplyImplementation implementation = m_applyImplementation;
+    if (implementation) {
+        // Tests: run the injected implementation on the same background path the
+        // real write uses, so the UI code under test is not special-cased.
+        m_applyWatcher = new QFutureWatcher<hardware::ApplyResult>(this);
+        connect(m_applyWatcher, &QFutureWatcher<hardware::ApplyResult>::finished,
+                this, &MainWindow::onApplyFinished);
+        m_applyWatcher->setFuture(QtConcurrent::run([implementation, devicePath, settings]() {
+            return implementation(devicePath, settings);
+        }));
+        return;
+    }
+
     // The firmware only commits a wireless Report once its ACK is read back
     // (and closing the interface before the final ACK loses that report), so
     // the write session can take seconds. Run it off the window thread and
@@ -1098,16 +1169,50 @@ void MainWindow::startApply(const QString &devicePath,
     }));
 }
 
+hardware::ApplyResult MainWindow::runApplyForTests(const QString &devicePath,
+                                                   const core::DeviceSettings &settings,
+                                                   const QString &profileName)
+{
+    startApply(devicePath, settings, profileName);
+    if (!m_applyWatcher)
+        return hardware::ApplyResult::DeviceBusy;
+
+    // Drive the event loop until the watcher's finished handler ran, exactly as
+    // a user's click would.
+    QElapsedTimer timer;
+    timer.start();
+    while (m_applyWatcher && timer.elapsed() < 15000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+    return m_lastApplyResult;
+}
+
+void MainWindow::showApplyDialog(bool warning, const QString &title, const QString &text)
+{
+    m_lastApplyDialogTitle = title;
+    m_lastApplyDialogText = text;
+    // The injected test implementation exercises the persistence logic without
+    // a user to dismiss modal dialogs; the real path keeps the dialogs.
+    if (m_applyImplementation)
+        return;
+    if (warning)
+        QMessageBox::warning(this, title, text);
+    else
+        QMessageBox::information(this, title, text);
+}
+
 void MainWindow::onApplyFinished()
 {
     if (!m_applyWatcher)
         return;
 
     const hardware::ApplyResult result = m_applyWatcher->result();
+    m_lastApplyResult = result;
     m_applyWatcher->deleteLater();
     m_applyWatcher = nullptr;
     QGuiApplication::restoreOverrideCursor();
     setApplyControlsEnabled(true);
+    updateDeviceAuthorizationState();
 
     const QString devicePath = m_applyDevicePath;
     const core::DeviceSettings settings = m_applySettings;
@@ -1115,31 +1220,46 @@ void MainWindow::onApplyFinished()
     m_applyDevicePath.clear();
     m_applyProfileName.clear();
 
-    if (result != hardware::ApplyResult::Ok) {
+    if (!hardware::applySucceeded(result)) {
+        // Failure, rejection, timeout, read-back mismatch, rollback or a failed
+        // rollback: the mouse did not confirm the requested settings, so the
+        // store keeps the last confirmed ones and the editor is left as the
+        // user typed it for a retry. Nothing is persisted.
         const QString context = profileName.isEmpty()
             ? QStringLiteral("settings")
             : QStringLiteral("profile \"%1\"").arg(profileName);
-        QMessageBox::warning(
-            this, QStringLiteral("Error"),
+        showApplyDialog(
+            true, QStringLiteral("Error"),
             QStringLiteral("Failed to apply %1 to %2: %3.")
                 .arg(context, devicePath, hardware::describeApplyResult(result)));
+        if (m_quitAfterApply) {
+            m_quitAfterApply = false;
+            onQuitTriggered();
+        }
         return;
     }
+
+    // Confirmed by ACK and read-back: this is now the device state, so it
+    // becomes the persisted state and the value Cancel restores.
+    m_appliedSettings = settings;
+    m_store.saveDeviceSettings(settings);
 
     if (!profileName.isEmpty()) {
-        m_store.saveDeviceSettings(settings);
         applySettingsToUi(settings);
-        QMessageBox::information(
-            this, QStringLiteral("Success"),
-            QStringLiteral("Profile \"%1\" applied to %2.").arg(profileName, devicePath));
-        return;
+        showApplyDialog(false, QStringLiteral("Success"),
+                        QStringLiteral("Profile \"%1\" applied to %2.")
+                            .arg(profileName, devicePath));
+    } else {
+        updateValueLabels();
+        showDpiToast(settings.dpiStages[settings.activeStage - 1]);
+        showApplyDialog(false, QStringLiteral("Success"),
+                        QStringLiteral("Settings applied to %1.").arg(devicePath));
     }
 
-    m_store.saveDeviceSettings(settings);
-    updateValueLabels();
-    showDpiToast(settings.dpiStages[settings.activeStage - 1]);
-    QMessageBox::information(this, QStringLiteral("Success"),
-                             QStringLiteral("Settings applied to %1.").arg(devicePath));
+    if (m_quitAfterApply) {
+        m_quitAfterApply = false;
+        onQuitTriggered();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1178,6 +1298,43 @@ QString MainWindow::selectedDevicePath() const
     if (index < 0 || index >= m_devices.size())
         return {};
     return m_devices[index].devnode;
+}
+
+bool MainWindow::selectedDeviceIsAuthorized() const
+{
+    if (!m_deviceCombo)
+        return false;
+    const int index = m_deviceCombo->currentIndex();
+    if (index < 0 || index >= m_devices.size())
+        return false;
+    return hardware::isAuthorizedDevice(m_devices[index]);
+}
+
+void MainWindow::updateDeviceAuthorizationState()
+{
+    // "Show All" is for inspection only. When the selected entry is not a
+    // supported Attack Shark mouse the write paths are disabled and the reason
+    // is shown, rather than letting Apply fail with a USB error or, worse,
+    // opening the foreign device.
+    const bool hasDevice = m_deviceCombo && m_deviceCombo->currentIndex() >= 0;
+    const bool authorized = selectedDeviceIsAuthorized();
+    const bool canWrite = hasDevice && authorized;
+    setApplyControlsEnabled(canWrite && m_applyWatcher == nullptr);
+    if (auto *readButton = findChild<QPushButton *>(QStringLiteral("readFromMouseButton")))
+        readButton->setEnabled(canWrite && m_applyWatcher == nullptr);
+
+    if (m_deviceAuthorizationLabel) {
+        if (hasDevice && !authorized) {
+            m_deviceAuthorizationLabel->setText(
+                QStringLiteral("Show All lists every mouse for inspection only. Settings can "
+                               "only be written to supported Attack Shark devices "
+                               "(1d57:fa60, 1d57:fa61 or 1d57:fa55)."));
+            m_deviceAuthorizationLabel->setVisible(true);
+        } else {
+            m_deviceAuthorizationLabel->clear();
+            m_deviceAuthorizationLabel->setVisible(false);
+        }
+    }
 }
 
 void MainWindow::refreshSettingsPageFromStorage()
@@ -1238,6 +1395,11 @@ void MainWindow::onApplyProfileClicked()
 void MainWindow::onSettingsOkClicked()
 {
     const QString chosen = selectedDevicePath();
+    const QString previousPath = m_currentDevicePath;
+
+    // Only application preferences belong to this page. Hardware settings are
+    // written exclusively by a confirmed Apply, never by OK here, so the
+    // editors' unapplied state cannot leak into app.conf.
     core::AppPreferences preferences = m_store.loadPreferences();
     if (!chosen.isEmpty())
         preferences.devicePath = chosen;
@@ -1247,17 +1409,24 @@ void MainWindow::onSettingsOkClicked()
 
     system::setAutostartEnabled(m_startupToggle->isChecked());
     setTrayEnabled(preferences.minimizeToTray);
-    saveSettings();
 
-    if (!chosen.isEmpty() && chosen != m_currentDevicePath) {
+    if (!chosen.isEmpty() && chosen != previousPath) {
+        // Switching device resets the editor to the confirmed state; the new
+        // device's own settings are read from the mouse by "Read from mouse"
+        // or overwritten by the next Apply.
         m_currentDevicePath = chosen;
+        applySettingsToUi(m_appliedSettings);
         loadDeviceAndBattery(chosen, false);
     }
+    updateDeviceAuthorizationState();
 }
 
 void MainWindow::onSettingsCancelClicked()
 {
+    // Discard everything edited on the Settings page and restore the last
+    // confirmed hardware state in the editor.
     refreshSettingsPageFromStorage();
+    applySettingsToUi(m_appliedSettings);
 }
 
 // ---------------------------------------------------------------------------

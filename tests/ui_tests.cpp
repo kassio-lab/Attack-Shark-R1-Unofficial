@@ -351,6 +351,138 @@ void testApplyIsAsynchronousAndSavesOnlyOnSuccess(r1::ui::MainWindow &window)
     QCoreApplication::processEvents();
 }
 
+// The six persistence rules from the audit. They run against an injected Apply
+// implementation, so they never touch a mouse, and they check the store itself
+// (what app.conf actually contains) rather than internal fields.
+void testPersistenceOnlyAfterConfirmedApply(r1::ui::MainWindow &window)
+{
+    using r1::hardware::ApplyResult;
+    r1::core::SettingsStore store;
+
+    const auto resetStore = []() {
+        r1::core::SettingsStore fresh;
+        fresh.saveDeviceSettings(r1::core::DeviceSettings{});
+    };
+    resetStore();
+
+    const QString testDevice = QStringLiteral("/dev/input/mouse-test");
+    const r1::core::AppPreferences originalPreferences = store.loadPreferences();
+    window.setApplyImplementationForTests(
+        [](const QString &, const r1::core::DeviceSettings &) { return ApplyResult::Ok; });
+
+    auto *polling = named<StyledComboBox>(&window, "pollingRateCombo");
+    auto *stage1 = named<DpiStageRow>(&window, "dpiStageRow1");
+    CHECK(polling && stage1);
+    if (!polling || !stage1)
+        return;
+
+    // 1. Editing DPI and closing the window must not persist the edit.
+    stage1->setValue(1600);
+    CHECK(window.storedSettingsForTests().dpiStages[0] == 800);
+    QCoreApplication::processEvents();
+    CHECK(window.storedSettingsForTests().dpiStages[0] == 800);
+
+    // 2. Changing the polling rate and pressing Cancel restores the confirmed
+    //    value and persists nothing.
+    polling->setCurrentIndex(3);
+    QCoreApplication::processEvents();
+    CHECK(window.storedSettingsForTests().pollingRate == 0);
+    auto *cancel = named<QPushButton>(&window, "settingsCancelButton");
+    auto *ok = named<QPushButton>(&window, "settingsOkButton");
+    CHECK(cancel && ok);
+    if (cancel) {
+        cancel->click();
+        QCoreApplication::processEvents();
+        CHECK(polling->currentIndex() == 0);
+        CHECK(stage1->value() == 800);
+    }
+    // 2b. Pressing OK on the settings page must not persist hardware edits
+    //     either: it only saves preferences.
+    polling->setCurrentIndex(2);
+    QCoreApplication::processEvents();
+    if (ok) {
+        ok->click();
+        QCoreApplication::processEvents();
+    }
+    CHECK(window.storedSettingsForTests().pollingRate == 0);
+    polling->setCurrentIndex(0);
+    QCoreApplication::processEvents();
+    // The settings page may have changed the preferred device; keep the test
+    // environment pointed at the nonexistent node so "restart" below performs
+    // no real device read.
+    store.savePreferences(originalPreferences);
+
+    // 3. A confirmed apply persists exactly the applied settings.
+    r1::core::DeviceSettings wanted;
+    wanted.pollingRate = 3;
+    wanted.dpiStages = {1600, 3200, 6400, 800, 1200, 2400};
+    wanted.activeStage = 3;
+    wanted.keyResponseMs = 8;
+    const ApplyResult okResult = window.runApplyForTests(testDevice, wanted);
+    CHECK(okResult == ApplyResult::Ok);
+    CHECK(window.appliedSettingsForTests().pollingRate == 3);
+    const r1::core::DeviceSettings storedAfterOk = store.loadDeviceSettings();
+    CHECK(storedAfterOk.pollingRate == 3);
+    CHECK(storedAfterOk.dpiStages == wanted.dpiStages);
+    CHECK(storedAfterOk.activeStage == 3);
+    CHECK(storedAfterOk.keyResponseMs == 8);
+
+    // 4. A failed apply (device rejected the settings) persists nothing and
+    //    keeps the last confirmed value.
+    r1::core::DeviceSettings rejected;
+    rejected.pollingRate = 1;
+    rejected.dpiStages = {5000, 5000, 5000, 5000, 5000, 5000};
+    window.setApplyImplementationForTests(
+        [](const QString &, const r1::core::DeviceSettings &) {
+            return ApplyResult::DeviceRejected;
+        });
+    CHECK(window.runApplyForTests(testDevice, rejected) == ApplyResult::DeviceRejected);
+    CHECK(window.appliedSettingsForTests().pollingRate == 3);
+    CHECK(store.loadDeviceSettings().pollingRate == 3);
+    CHECK(window.lastApplyDialogTitleForTests() == QStringLiteral("Error"));
+
+    // 5. RolledBack and RollbackFailed are failures too: the mouse is unchanged
+    //    or unknown, so the store must not move.
+    window.setApplyImplementationForTests(
+        [](const QString &, const r1::core::DeviceSettings &) {
+            return ApplyResult::RolledBack;
+        });
+    CHECK(window.runApplyForTests(testDevice, rejected) == ApplyResult::RolledBack);
+    CHECK(store.loadDeviceSettings().pollingRate == 3);
+    CHECK(window.appliedSettingsForTests().pollingRate == 3);
+
+    window.setApplyImplementationForTests(
+        [](const QString &, const r1::core::DeviceSettings &) {
+            return ApplyResult::RollbackFailed;
+        });
+    CHECK(window.runApplyForTests(testDevice, rejected) == ApplyResult::RollbackFailed);
+    CHECK(store.loadDeviceSettings().pollingRate == 3);
+    CHECK(window.appliedSettingsForTests().pollingRate == 3);
+
+    // 6. A "restart" (a fresh window over the same config home) shows only the
+    //    confirmed settings, never a rejected request.
+    window.setApplyImplementationForTests({});
+    {
+        r1::ui::MainWindow reopened;
+        reopened.resize(900, 600);
+        reopened.show();
+        QCoreApplication::processEvents();
+        auto *reopenedPolling = named<StyledComboBox>(&reopened, "pollingRateCombo");
+        auto *reopenedStage = named<DpiStageRow>(&reopened, "dpiStageRow2");
+        CHECK(reopenedPolling && reopenedStage);
+        if (reopenedPolling)
+            CHECK(reopenedPolling->currentIndex() == 3);
+        if (reopenedStage)
+            CHECK(reopenedStage->value() == 3200);
+        CHECK(reopened.appliedSettingsForTests().dpiStages == wanted.dpiStages);
+        reopened.hide();
+    }
+
+    resetStore();
+    store.savePreferences(originalPreferences);
+    window.setApplyImplementationForTests({});
+}
+
 void testEmptyDeviceComboExplainsItself(r1::ui::MainWindow &window)
 {
     // With no device present the device selector must say so instead of
@@ -490,6 +622,7 @@ int main(int argc, char **argv)
     // a later Apply test could write to. Apply is exercised here while the
     // window still points at the intentionally nonexistent path.
     testApplyIsAsynchronousAndSavesOnlyOnSuccess(window);
+    testPersistenceOnlyAfterConfirmedApply(window);
     testSettingsControls(window, r1::system::autostartEntryPath());
     testButtonLabelsNotClipped(window);
     testTitleBar(window);
