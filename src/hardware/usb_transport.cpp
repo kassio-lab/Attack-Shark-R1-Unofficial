@@ -2,6 +2,7 @@
 
 #include "hardware/device_discovery.h"
 #include "hardware/protocol.h"
+#include "hardware/test_isolation.h"
 #include "hardware/usb_access_stats.h"
 
 #include <libusb-1.0/libusb.h>
@@ -73,6 +74,11 @@ OpenStatus UsbSession::open(const UsbLocation &location, uint8_t interfaceNumber
     close();
     if (!impl_)
         impl_ = std::make_unique<Impl>();
+
+    // Default tests run with R1_TEST_DISABLE_HARDWARE=1. Refuse before
+    // libusb_init/open/detach/claim so no test can disturb a physical device.
+    if (hardwareDisabledForTests())
+        return OpenStatus::DeviceUnavailable;
 
     if (libusb_init(&impl_->context) != 0) {
         impl_->context = nullptr;

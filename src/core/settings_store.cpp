@@ -27,12 +27,22 @@ DeviceSettings SettingsStore::loadDeviceSettings() const
 
     loaded.colorMode = std::clamp(settings.value(QStringLiteral("colorMode"), 0).toInt(),
                                   kMinColorMode, kMaxColorMode);
+    loaded.preservedColorModeNibble =
+        settings.value(QStringLiteral("preservedColorModeNibble"), -1).toInt();
+    if (loaded.preservedColorModeNibble < 0 || loaded.preservedColorModeNibble > 6)
+        loaded.preservedColorModeNibble = -1;
     loaded.pollingRate = std::clamp(settings.value(QStringLiteral("pollingRate"), 0).toInt(),
                                     kMinPollingRateIndex, kMaxPollingRateIndex);
     loaded.angleSnap = settings.value(QStringLiteral("angleSnap"), true).toBool();
     loaded.rippleControl = settings.value(QStringLiteral("rippleControl"), true).toBool();
     loaded.sleepMinutes = std::clamp(settings.value(QStringLiteral("sleepTime"), 1).toInt(),
                                      kMinSleepMinutes, kMaxSleepMinutes);
+    loaded.preservedSleepHalfMinutes =
+        settings.value(QStringLiteral("preservedSleepHalfMinutes"), -1).toInt();
+    if (loaded.preservedSleepHalfMinutes < 1
+        || loaded.preservedSleepHalfMinutes > kMaxSleepMinutes * 2) {
+        loaded.preservedSleepHalfMinutes = -1;
+    }
     loaded.deepSleepMinutes = std::clamp(
         settings.value(QStringLiteral("deepSleepTime"), 5).toInt(),
         kMinDeepSleepMinutes, kMaxDeepSleepMinutes);
@@ -63,10 +73,14 @@ void SettingsStore::saveDeviceSettings(const DeviceSettings &settings) const
 {
     QSettings store = openSettings();
     store.setValue(QStringLiteral("colorMode"), settings.colorMode);
+    store.setValue(QStringLiteral("preservedColorModeNibble"),
+                   settings.preservedColorModeNibble);
     store.setValue(QStringLiteral("pollingRate"), settings.pollingRate);
     store.setValue(QStringLiteral("angleSnap"), settings.angleSnap);
     store.setValue(QStringLiteral("rippleControl"), settings.rippleControl);
     store.setValue(QStringLiteral("sleepTime"), settings.sleepMinutes);
+    store.setValue(QStringLiteral("preservedSleepHalfMinutes"),
+                   settings.preservedSleepHalfMinutes);
     store.setValue(QStringLiteral("deepSleepTime"), settings.deepSleepMinutes);
     store.setValue(QStringLiteral("keyRespTime"), settings.keyResponseMs);
 

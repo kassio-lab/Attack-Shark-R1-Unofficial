@@ -92,9 +92,17 @@ std::vector<uint8_t> buildPollingReport(int pollingRateIndex);
 std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
                                        int deepSleepMinutes, int keyResponseMs,
                                        bool wired);
+// Build Report 0x05 from a full DeviceSettings, honouring preserved raw
+// lighting/sleep values so applying another setting does not overwrite them.
+std::vector<uint8_t> buildConfigReport(const core::DeviceSettings &settings,
+                                       bool wired);
 
 // Firmware lighting-mode nibble (`0..6`) written for a UI color mode index.
 uint8_t colorModeNibble(int colorMode);
+// Effective values sent in Report 0x05: the preserved raw value when present,
+// otherwise the representable DeviceSettings field.
+int effectiveColorModeNibble(const core::DeviceSettings &settings);
+int effectiveSleepHalfMinutes(const core::DeviceSettings &settings);
 std::vector<uint8_t> buildDpiReport(const core::DeviceSettings &settings, bool wired);
 
 // Report 0x0C sync preamble sent before a full settings update.

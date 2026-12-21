@@ -79,9 +79,9 @@ The current implementation is organized by responsibility rather than by histori
 ### Reading settings from the mouse
 
 1. **Read from mouse** (within `MainWindow`) runs `hardware::readSettings()` on a background worker, mutually exclusive with Apply.
-2. The device is authorized and resolved exactly as for a write; the cross-process lock is acquired non-blocking, and a busy device yields no result rather than blocking the UI.
-3. Reports `0x06`, `0x05` and `0x04` are read through the Report `0xA0` handshake and decoded into a `DeviceSnapshot`. `decodeDpi()` is the inverse of `encodeDpi()` and resolves the ten registers shared by two high-range values to the lower value.
-4. Only `GET_FEATURE` traffic is issued — nothing is written. On success the editor and the stored preferences move to the snapshot; on failure neither changes.
+2. The device is authorized and resolved exactly as for a write; the cross-process lock is acquired non-blocking, and a busy device returns `ReadStatus::Busy` rather than blocking the UI. An unreachable/sleeping device or a failed transfer is reported separately from a malformed response (`InvalidResponse`).
+3. Reports `0x06`, `0x05` and `0x04` are read through the Report `0xA0` handshake and decoded into a `DeviceSnapshot`. `decodeDpi()` is the inverse of `encodeDpi()` and resolves the ten registers shared by two high-range values to the lower value. `activeStage` must be `1..6`; a malformed report rejects the whole snapshot (no partial result and no fallback stage).
+4. Only `GET_FEATURE` traffic is issued — nothing is written. On success the editor and the stored preferences move to the snapshot; on failure neither changes. Raw firmware values with no UI entry (lighting modes Static/StaticDpi/BreathingDpi and odd half-minute sleep values) are kept in `preservedColorModeNibble` / `preservedSleepHalfMinutes` so later Applies of unrelated settings send them back unchanged until the user makes an explicit choice.
 
 ### Reading battery state
 
@@ -93,16 +93,16 @@ The current implementation is organized by responsibility rather than by histori
 
 ### Persistence
 
-`SettingsStore` keeps the existing QSettings keys (`colorMode`, `pollingRate`, `angleSnap`, `rippleControl`, `sleepTime`, `deepSleepTime`, `keyRespTime`, `dpiValues`, `dpiActive`, `devicePath`, `allDevices`, `minimizeToTray`, `lastBatteryPercent`). Existing user configuration therefore remains readable after upgrading.
+`SettingsStore` keeps the existing QSettings keys (`colorMode`, `pollingRate`, `angleSnap`, `rippleControl`, `sleepTime`, `deepSleepTime`, `keyRespTime`, `dpiValues`, `dpiActive`, `devicePath`, `allDevices`, `minimizeToTray`, `lastBatteryPercent`) and adds `preservedColorModeNibble` / `preservedSleepHalfMinutes` for raw firmware values with no UI entry. Existing user configuration therefore remains readable after upgrading.
 
 The GUI keeps two values apart: `m_appliedSettings` is what the device last confirmed (or what was just read from it), and the editors hold staged values. Staged values are written to the store **only** when `ApplyResult::Ok` comes back, by `onApplyFinished`; `closeEvent`, **OK** and **Cancel** never persist a staged value. Closing the window while an Apply or a read is in flight is deferred until the operation finishes. DPI values from an older configuration are snapped to the sensor grid when they are loaded.
 
 ## Testing strategy
 
 - `tests/protocol_tests.cpp` validates pure protocol encodings, the DPI codec and its exhaustive grid snapping/round trip, battery frame decoding, wireless ACK/query/read-back decoding and hardware-independent error paths.
-- `tests/settings_tests.cpp` validates clamping/validation, built-in profiles, QSettings round trips, migration of off-grid stored DPI values and autostart creation.
-- `tests/authorization_tests.cpp` asserts that a foreign USB device never reaches `libusb_open()` or `libusb_claim_interface()`, using the real libudev/libusb discovery backends but no privileged access; it runs in the default suite.
-- `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen, including navigation, controls, staged settings, startup integration, responsive layout invariants, button caption widths, the empty device selector state, the asynchronous Apply contract (Apply buttons disabled while the worker runs, the window thread keeps processing events, a failed apply does not persist settings), stage selection without a write claim, **Show All** as inspection only, **Read from mouse**, contrast ratios, font fallback, `Ctrl+Q`/`Escape` and deferred quit.
+- `tests/settings_tests.cpp` validates clamping/validation, preserved raw lighting/sleep values, built-in profiles, QSettings round trips, migration of off-grid stored DPI values and autostart creation.
+- `tests/authorization_tests.cpp` exercises the authorization table, the headless helper's final guard and user-facing messages, and asserts that a foreign USB device never reaches `libusb_open()` or `libusb_claim_interface()`. The default CTest suite sets `R1_TEST_DISABLE_HARDWARE=1`, which closes discovery/resolution/USB before any physical device can be touched; the real foreign-node half skips itself under that gate.
+- `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen with a synthetic `MainWindow::HardwareBackend` (battery, discovery, preferred device, location resolver, read and apply are all injected, so no test depends on `/dev/input` or libusb). It covers navigation, controls, staged settings, preserved lighting/sleep values across save/reopen/autostart, startup integration, responsive layout invariants, button caption widths, the empty device selector state, the asynchronous Apply contract (Apply buttons disabled while the worker runs, the window thread keeps processing events, a failed apply does not persist settings), stage selection without a write claim, **Show All** as inspection only, **Read from mouse** (success and failure statuses), read-time editor/device locking, contrast ratios, font fallback, `Ctrl+Q`/`Escape` and deferred quit. It also verifies that Settings→OK and every other UI path leave `usb_stats` open/claim counters at zero.
 - `tests/hardware_probe.cpp` uses the real libudev/libusb backends. It requires a physical Attack Shark mouse, exits with code 77 when none is present and supports a manual `--apply` write test; `--apply` succeeds only when every report is acknowledged and the Report `0xA0` read-back matches. It is opt-in through `-DR1_ENABLE_HARDWARE_TESTS=ON`, so a plain `ctest` run never builds or executes it.
 
 The rollback path is exercised on hardware through a test-only hook compiled with

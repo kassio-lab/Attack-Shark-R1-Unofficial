@@ -30,7 +30,12 @@ DeviceSettings applyProfile(const DeviceSettings &base, const BuiltInProfile &pr
     updated.angleSnap = profile.angleSnap;
     updated.rippleControl = profile.rippleControl;
     updated.colorMode = profile.colorMode;
+    // A profile explicitly chooses the lighting mode and sleep timers, so any
+    // raw firmware value preserved from a read is replaced by the profile's
+    // representable choices.
+    updated.preservedColorModeNibble = -1;
     updated.sleepMinutes = profile.sleepMinutes;
+    updated.preservedSleepHalfMinutes = -1;
     updated.deepSleepMinutes = profile.deepSleepMinutes;
     return updated;
 }

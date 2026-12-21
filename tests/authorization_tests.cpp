@@ -1,3 +1,4 @@
+#include "cli/cli_support.h"
 #include "core/device_settings.h"
 #include "hardware/device_discovery.h"
 #include "hardware/mouse_controller.h"
@@ -176,7 +177,11 @@ void testForeignDeviceIsNeverOpened()
     // "Read from mouse" uses the same guard: a foreign device must not be
     // opened to read its (non-existent) Attack Shark configuration.
     r1::hardware::usb_stats::resetCounters();
-    CHECK(!r1::hardware::readSettings(foreignNode).has_value());
+    const r1::hardware::ReadResult foreignRead =
+        r1::hardware::readSettings(foreignNode);
+    CHECK(!foreignRead.ok());
+    CHECK(!foreignRead.snapshot.has_value());
+    CHECK(foreignRead.status == r1::hardware::ReadStatus::UnsupportedDevice);
     const r1::hardware::usb_stats::Counters afterRead =
         r1::hardware::usb_stats::counters();
     CHECK(afterRead.openAttempts == 0);
@@ -213,16 +218,57 @@ void testAuthorizedButAbsentDevice()
     CHECK(r1::hardware::usb_stats::counters().interfacesClaimed == 0);
 }
 
+// Directly exercises the headless helper's final guard and its user-facing
+// messages. The guard is the exact function apply_settings.cpp calls after
+// discovery, so this covers the CLI decision without spawning a helper or
+// touching a device.
+void testCliAuthorizationGuard()
+{
+    using namespace r1::cli;
+    using namespace r1::hardware;
+
+    const QString missing = missingDeviceMessage();
+    CHECK(missing.contains(QStringLiteral("1d57:fa55")));
+    CHECK(missing.contains(QStringLiteral("1d57:fa60")));
+    CHECK(missing.contains(QStringLiteral("1d57:fa61")));
+
+    const QString path = QStringLiteral("/dev/input/mouse-test");
+    const QString refused = unauthorizedDeviceMessage(path);
+    CHECK(refused.contains(path));
+    CHECK(refused.contains(QStringLiteral("1d57:fa55")));
+
+    InputDeviceInfo authorized = makeDevice(protocol::kAttackSharkVendorId,
+                                            protocol::kPidWireless);
+    authorized.devnode = path;
+    CHECK(isAuthorizedDevicePath(path, {authorized}));
+    CHECK(!isAuthorizedDevicePath(path, {}));
+    CHECK(!isAuthorizedDevicePath(QStringLiteral("/dev/input/mouse-other"),
+                                  {authorized}));
+
+    InputDeviceInfo foreign = makeDevice(0x1c4f, 0x0084);
+    foreign.devnode = path;
+    CHECK(!isAuthorizedDevicePath(path, {foreign}));
+
+    InputDeviceInfo unknownProduct = makeDevice(protocol::kAttackSharkVendorId, 0x1234);
+    unknownProduct.devnode = path;
+    CHECK(!isAuthorizedDevicePath(path, {unknownProduct}));
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
+    // The default suite is hardware-isolated even when run directly, not only
+    // under CTest, so no test can open libusb or a real input node.
+    qputenv("R1_TEST_DISABLE_HARDWARE", "1");
+
     QCoreApplication application(argc, argv);
 
     testAuthorizationTable();
     testDiscoverySkipsUnknownProducts();
     testForeignDeviceIsNeverOpened();
     testAuthorizedButAbsentDevice();
+    testCliAuthorizationGuard();
 
     if (failures == 0)
         std::printf("ALL AUTHORIZATION TESTS PASSED\n");

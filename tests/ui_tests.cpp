@@ -1,6 +1,8 @@
 #include "core/device_settings.h"
 #include "core/settings_store.h"
 #include "core/system_integration.h"
+#include "hardware/test_isolation.h"
+#include "hardware/usb_access_stats.h"
 #include "ui/main_window.h"
 #include "ui/widgets.h"
 
@@ -21,6 +23,7 @@
 #include <QLineEdit>
 #include <QShortcut>
 #include <QSemaphore>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +57,106 @@ bool labelWithTextExists(QWidget &root, const QString &text)
             return true;
     }
     return false;
+}
+
+r1::hardware::InputDeviceInfo makeInputDevice(const QString &path, const QString &name,
+                                              uint16_t vendorId, uint16_t productId)
+{
+    r1::hardware::InputDeviceInfo info;
+    info.devnode = path;
+    info.name = name;
+    info.vendorId = vendorId;
+    info.productId = productId;
+    return info;
+}
+
+// Every UI test window is constructed with this synthetic backend. It never
+// calls libudev, libusb or a real /dev/input node: discovery returns fixed
+// entries, node resolution only knows the synthetic test path, the battery and
+// read seams return immediate synthetic results, and Apply fails safely unless
+// a test installs its own callback. The hardware gate in tests/CMakeLists.txt
+// is an additional process-wide safety net.
+r1::ui::MainWindow::HardwareBackend makeTestBackend()
+{
+    using namespace r1::hardware;
+    r1::ui::MainWindow::HardwareBackend backend;
+
+    backend.battery = [](const QString &) {
+        protocol::BatteryReading reading;
+        reading.available = false;
+        return reading;
+    };
+    backend.enumerateDevices = [](bool allDevices) {
+        QList<InputDeviceInfo> devices;
+        devices.append(makeInputDevice(QStringLiteral("/dev/input/mouse-test"),
+                                       QStringLiteral("Attack Shark R1 test"),
+                                       protocol::kAttackSharkVendorId,
+                                       protocol::kPidWireless));
+        if (allDevices) {
+            devices.append(makeInputDevice(QStringLiteral("/dev/input/mouse-foreign"),
+                                           QStringLiteral("Foreign test mouse"),
+                                           0x1c4f, 0x0084));
+        }
+        return devices;
+    };
+    backend.preferredDevice = []() {
+        return QStringLiteral("/dev/input/mouse-test");
+    };
+    backend.resolveLocation = [](const QString &path)
+        -> std::optional<UsbLocation> {
+        if (path == QStringLiteral("/dev/input/mouse-test")) {
+            return UsbLocation{protocol::kAttackSharkVendorId,
+                               protocol::kPidWireless, 1, 1};
+        }
+        return std::nullopt;
+    };
+    backend.read = [](const QString &) {
+        ReadResult result;
+        result.status = ReadStatus::DeviceUnavailable;
+        return result;
+    };
+    backend.apply = [](const QString &, const r1::core::DeviceSettings &) {
+        return ApplyResult::DeviceResolutionFailed;
+    };
+    return backend;
+}
+
+r1::hardware::ReadResult okRead(const r1::hardware::DeviceSnapshot &snapshot)
+{
+    r1::hardware::ReadResult result;
+    result.status = r1::hardware::ReadStatus::Ok;
+    result.snapshot = snapshot;
+    return result;
+}
+
+r1::hardware::ReadResult failedRead(r1::hardware::ReadStatus status)
+{
+    r1::hardware::ReadResult result;
+    result.status = status;
+    return result;
+}
+
+r1::ui::MainWindow::ApplyImplementation safeApply()
+{
+    return [](const QString &, const r1::core::DeviceSettings &) {
+        return r1::hardware::ApplyResult::DeviceResolutionFailed;
+    };
+}
+
+r1::ui::MainWindow::ReadImplementation safeRead()
+{
+    return [](const QString &) {
+        return failedRead(r1::hardware::ReadStatus::DeviceUnavailable);
+    };
+}
+
+bool waitUntil(const std::function<bool()> &done, int timeoutMs = 10000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done() && timer.elapsed() < timeoutMs)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    return done();
 }
 
 void testNavigation(r1::ui::MainWindow &window)
@@ -275,17 +378,25 @@ void testSettingsControls(r1::ui::MainWindow &window, const QString &autostartPa
 
 void testApplyIsAsynchronousAndSavesOnlyOnSuccess(r1::ui::MainWindow &window)
 {
-    // Apply must not run on the window thread, must block concurrent clicks
-    // while it runs, and must not persist settings when the device rejects the
-    // request. The configured device path does not exist, so this exercises the
-    // failure branch without touching hardware.
+    // Apply runs on a worker thread, disables every Apply button while it is in
+    // flight, keeps the window thread responsive, and never persists settings
+    // when the request fails. The simulated implementation sleeps briefly and
+    // returns a resolution failure, so no USB call is made.
+    window.setApplyImplementationForTests(
+        [](const QString &, const r1::core::DeviceSettings &) {
+            QThread::msleep(250);
+            return r1::hardware::ApplyResult::DeviceResolutionFailed;
+        });
+
     auto *apply = named<QPushButton>(&window, "performanceApplyButton");
     auto *powerApply = named<QPushButton>(&window, "powerApplyButton");
     auto *profileApply = named<QPushButton>(&window, "profileApplyButton");
     auto *polling = named<StyledComboBox>(&window, "pollingRateCombo");
     CHECK(apply && powerApply && profileApply && polling);
-    if (!apply || !powerApply || !profileApply || !polling)
+    if (!apply || !powerApply || !profileApply || !polling) {
+        window.setApplyImplementationForTests(safeApply());
         return;
+    }
 
     r1::core::SettingsStore store;
     const r1::core::DeviceSettings stored = store.loadDeviceSettings();
@@ -295,21 +406,6 @@ void testApplyIsAsynchronousAndSavesOnlyOnSuccess(r1::ui::MainWindow &window)
     const int requested = (stored.pollingRate + 1) % 4;
     polling->setCurrentIndex(requested);
     QCoreApplication::processEvents();
-
-    QString dialogText;
-    QTimer dismisser;
-    dismisser.setInterval(20);
-    QObject::connect(&dismisser, &QTimer::timeout, [&dialogText]() {
-        QWidget *modal = QApplication::activeModalWidget();
-        if (!modal)
-            return;
-        if (auto *box = qobject_cast<QMessageBox *>(modal)) {
-            if (dialogText.isEmpty())
-                dialogText = box->windowTitle() + QStringLiteral(" | ") + box->text();
-        }
-        modal->close();
-    });
-    dismisser.start();
 
     int ticks = 0;
     QTimer ticker;
@@ -334,36 +430,31 @@ void testApplyIsAsynchronousAndSavesOnlyOnSuccess(r1::ui::MainWindow &window)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     }
     const qint64 applyMs = elapsed.elapsed();
-    // Give the result handler a chance to run and show its dialog.
-    for (int i = 0; i < 100 && dialogText.isEmpty(); ++i)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-
     ticker.stop();
-    dismisser.stop();
 
     CHECK(apply->isEnabled());
     CHECK(powerApply->isEnabled());
     CHECK(profileApply->isEnabled());
-    // Only meaningful when the apply actually took some time: a frozen window
-    // thread would then produce (almost) no ticks. An instantly failing device
-    // path finishes before the thread has anything to block on.
-    if (applyMs > 200)
-        CHECK(ticks - ticksBefore > 2);
+    // The worker really ran off the window thread: the event loop kept ticking.
+    CHECK(applyMs >= 150);
+    CHECK(ticks - ticksBefore > 2);
 
-    // An unresolvable device must be reported as a failure, not as success.
-    CHECK(dialogText.contains(QStringLiteral("Error")));
-    CHECK(!dialogText.contains(QStringLiteral("Success")));
-    // Safety net: this suite must never touch a physical mouse. The window was
-    // built with a nonexistent device path, so the failure has to name it. If
-    // another test ever selects a real /dev/input node first, this fails loudly
-    // instead of silently writing to the user's hardware.
+    // A failed device must be reported as an error, not as success, and name
+    // the path that failed (the suite never lets it become a real node).
+    const QString dialogTitle = window.lastApplyDialogTitleForTests();
+    const QString dialogText = window.lastApplyDialogTextForTests();
+    CHECK(dialogTitle == QStringLiteral("Error"));
+    CHECK(dialogText.contains(QStringLiteral("Error")) == false);
+    CHECK(dialogText.contains(QStringLiteral("Failed to apply")));
+    CHECK(!dialogText.contains(QStringLiteral("Settings applied")));
     CHECK(dialogText.contains(QStringLiteral("nonexistent")));
-    // Nothing was written to disk because the hardware apply failed.
+    // Nothing was written to disk because the apply failed.
     CHECK(store.loadDeviceSettings().pollingRate == stored.pollingRate);
 
-    // Restore the selector to the stored value for the remaining checks.
+    // Restore the selector and the safe default implementation.
     polling->setCurrentIndex(stored.pollingRate);
     QCoreApplication::processEvents();
+    window.setApplyImplementationForTests(safeApply());
 }
 
 // The six persistence rules from the audit. They run against an injected Apply
@@ -476,9 +567,9 @@ void testPersistenceOnlyAfterConfirmedApply(r1::ui::MainWindow &window)
 
     // 6. A "restart" (a fresh window over the same config home) shows only the
     //    confirmed settings, never a rejected request.
-    window.setApplyImplementationForTests({});
+    window.setApplyImplementationForTests(safeApply());
     {
-        r1::ui::MainWindow reopened;
+        r1::ui::MainWindow reopened(makeTestBackend());
         reopened.resize(900, 600);
         reopened.show();
         QCoreApplication::processEvents();
@@ -495,13 +586,13 @@ void testPersistenceOnlyAfterConfirmedApply(r1::ui::MainWindow &window)
 
     resetStore();
     store.savePreferences(originalPreferences);
-    window.setApplyImplementationForTests({});
+    window.setApplyImplementationForTests(safeApply());
 }
 
 // "Show All" is inspection only: selecting an entry that is not a supported
-// Attack Shark mouse disables every write path and explains why. The check
-// injects a synthetic list so it runs on any machine (with or without a real
-// foreign device attached).
+// Attack Shark mouse disables every write path and explains why. The synthetic
+// backend always returns one authorized and one foreign entry, so this is
+// deterministic and never depends on /dev/input or an attached USB mouse.
 void testShowAllIsInspectionOnly(r1::ui::MainWindow &window)
 {
     auto *showAll = named<ToggleSwitch>(&window, "showAllToggle");
@@ -528,13 +619,8 @@ void testShowAllIsInspectionOnly(r1::ui::MainWindow &window)
     prefs.devicePath = QStringLiteral("/nonexistent");
     store.savePreferences(prefs);
 
-    // No hardware discovery result can be forced from the test, so check the
-    // observable rules for the entries that do exist on this machine: every
-    // listed entry without "Show All" must be authorized, and Apply stays
-    // enabled for it; then switch to Show All and, when the extra entries
-    // include a foreign device, select it and check it is blocked.
     const int authorizedCount = device->count();
-    CHECK(authorizedCount >= 0);
+    CHECK(authorizedCount == 1);
     if (authorizedCount > 0) {
         CHECK(apply->isEnabled());
         CHECK(powerApply->isEnabled());
@@ -544,7 +630,7 @@ void testShowAllIsInspectionOnly(r1::ui::MainWindow &window)
 
     showAll->click();
     QCoreApplication::processEvents();
-    CHECK(device->count() >= authorizedCount);
+    CHECK(device->count() == 2);
 
     int foreignIndex = -1;
     for (int i = 0; i < device->count(); ++i) {
@@ -569,8 +655,7 @@ void testShowAllIsInspectionOnly(r1::ui::MainWindow &window)
         // Selecting it never saved it as the preferred device.
         CHECK(window.storedSettingsForTests().pollingRate == 0);
     } else {
-        std::printf("NOTE: no foreign device attached; Show All blocking of a "
-                    "foreign entry was covered by r1.authorization instead.\n");
+        CHECK(false);
     }
 
     showAll->click();
@@ -605,9 +690,9 @@ void testReadFromMouseFillsAndPersists(r1::ui::MainWindow &window)
 
     int calls = 0;
     window.setReadImplementationForTests(
-        [&snapshot, &calls](const QString &) -> std::optional<r1::hardware::DeviceSnapshot> {
+        [&snapshot, &calls](const QString &) {
             ++calls;
-            return snapshot;
+            return okRead(snapshot);
         });
 
     CHECK(window.runReadForTests(QStringLiteral("/dev/input/mouse-test")));
@@ -650,32 +735,34 @@ void testReadFromMouseFillsAndPersists(r1::ui::MainWindow &window)
     special.colorModeRepresentable = false;
     special.storedColorModeNibble = 0x05; // StaticDpi
     window.setReadImplementationForTests(
-        [&special](const QString &) -> std::optional<r1::hardware::DeviceSnapshot> {
-            return special;
-        });
+        [&special](const QString &) { return okRead(special); });
     CHECK(window.runReadForTests(QStringLiteral("/dev/input/mouse-test")));
     CHECK(window.lastSnapshotColorRepresentableForTests() == false);
     CHECK(window.lastSnapshotColorNibbleForTests() == 0x05);
     CHECK(window.lastReadDialogTextForTests().contains(QStringLiteral("no entry")));
     CHECK(window.lastReadDialogTextForTests().contains(QStringLiteral("5")));
+    CHECK(color && color->currentIndex() == 4);
+    CHECK(color && color->currentText().contains(QStringLiteral("Preserved")));
+    CHECK(color && color->currentText() != QStringLiteral("Disabled"));
 
-    // A failed read changes nothing: not the editor, not the store.
+    // A failed read (malformed response / invalid activeStage) changes
+    // nothing: not the editor, not the store, and reports InvalidResponse.
     const r1::core::DeviceSettings beforeFailure = store.loadDeviceSettings();
-    window.setReadImplementationForTests(
-        [](const QString &) -> std::optional<r1::hardware::DeviceSnapshot> {
-            return std::nullopt;
-        });
+    window.setReadImplementationForTests([](const QString &) {
+        return failedRead(r1::hardware::ReadStatus::InvalidResponse);
+    });
     CHECK(!window.runReadForTests(QStringLiteral("/dev/input/mouse-test")));
+    CHECK(window.lastReadStatusForTests() == r1::hardware::ReadStatus::InvalidResponse);
     CHECK(window.lastReadDialogTitleForTests() == QStringLiteral("Read failed"));
     CHECK(window.lastReadDialogTextForTests().contains(QStringLiteral("nothing was changed")));
     CHECK(store.loadDeviceSettings().dpiStages == beforeFailure.dpiStages);
+    CHECK(store.loadDeviceSettings().preservedColorModeNibble
+          == beforeFailure.preservedColorModeNibble);
     CHECK(window.appliedSettingsForTests().dpiStages == beforeFailure.dpiStages);
-
-    window.setReadImplementationForTests({});
 
     // Restore the defaults this suite started from.
     store.saveDeviceSettings(before);
-    window.setReadImplementationForTests({});
+    window.setReadImplementationForTests(safeRead());
     {
         // Reset the editor through the public Apply seam for later tests.
         window.setApplyImplementationForTests(
@@ -684,8 +771,518 @@ void testReadFromMouseFillsAndPersists(r1::ui::MainWindow &window)
             });
         window.runApplyForTests(QStringLiteral("/dev/input/mouse-test"),
                                 r1::core::DeviceSettings{});
-        window.setApplyImplementationForTests({});
+        window.setApplyImplementationForTests(safeApply());
     }
+}
+
+// A1: a firmware lighting mode without a UI entry must keep its raw nibble
+// through Read, save/reopen, autostart and later Applies of unrelated settings.
+// The mode changes only when the user explicitly picks another one.
+void testPreservedLightingModeSurvivesReopenAndAutostart()
+{
+    using namespace r1::hardware;
+    using namespace r1::core;
+    SettingsStore store;
+    const DeviceSettings beforeSettings = store.loadDeviceSettings();
+    const AppPreferences beforePreferences = store.loadPreferences();
+    const bool autostartBefore = r1::system::isAutostartEnabled();
+
+    store.saveDeviceSettings(DeviceSettings{});
+    AppPreferences preferences;
+    preferences.devicePath = QStringLiteral("/nonexistent");
+    store.savePreferences(preferences);
+
+    {
+        r1::ui::MainWindow window(makeTestBackend());
+        window.resize(900, 600);
+        window.show();
+        QCoreApplication::processEvents();
+
+        DeviceSnapshot snapshot;
+        snapshot.settings.pollingRate = 1;
+        snapshot.settings.colorMode = 0; // no UI entry
+        snapshot.settings.preservedColorModeNibble = 0x01; // Static
+        snapshot.settings.sleepMinutes = 5;
+        snapshot.settings.deepSleepMinutes = 20;
+        snapshot.colorModeRepresentable = false;
+        snapshot.storedColorModeNibble = 0x01;
+        window.setReadImplementationForTests([snapshot](const QString &) {
+            return okRead(snapshot);
+        });
+        CHECK(window.runReadForTests(QStringLiteral("/dev/input/mouse-test")));
+
+        auto *color = named<StyledComboBox>(&window, "colorModeCombo");
+        CHECK(color && color->currentIndex() == 4);
+        CHECK(color && color->currentText().contains(QStringLiteral("Preserved")));
+        CHECK(color && color->currentText().contains(QStringLiteral("Static")));
+        CHECK(color && color->currentText() != QStringLiteral("Disabled"));
+        CHECK(store.loadDeviceSettings().colorMode == 0);
+        CHECK(store.loadDeviceSettings().preservedColorModeNibble == 0x01);
+
+        // Save through Settings -> OK, with autostart enabled.
+        window.setCurrentPage(2);
+        QCoreApplication::processEvents();
+        auto *startup = named<ToggleSwitch>(&window, "startupToggle");
+        auto *ok = named<QPushButton>(&window, "settingsOkButton");
+        CHECK(startup && ok);
+        if (startup && ok) {
+            startup->click();
+            QCoreApplication::processEvents();
+            ok->click();
+            QCoreApplication::processEvents();
+        }
+        CHECK(QFile::exists(r1::system::autostartEntryPath()));
+        QFile autostart(r1::system::autostartEntryPath());
+        CHECK(autostart.open(QIODevice::ReadOnly | QIODevice::Text));
+        if (autostart.isOpen())
+            CHECK(QString::fromUtf8(autostart.readAll()).contains(QStringLiteral("Exec=")));
+        autostart.close();
+
+        // Editing the combo but pressing Cancel restores the preserved mode.
+        if (color) {
+            color->setCurrentIndex(2); // Neon
+            QCoreApplication::processEvents();
+            CHECK(color->currentText() == QStringLiteral("Neon"));
+            auto *cancel = named<QPushButton>(&window, "settingsCancelButton");
+            CHECK(cancel);
+            if (cancel) {
+                cancel->click();
+                QCoreApplication::processEvents();
+            }
+            CHECK(color->currentIndex() == 4);
+            CHECK(color->currentText().contains(QStringLiteral("Static")));
+        }
+        window.hide();
+        QCoreApplication::processEvents();
+    }
+
+    // Reopen over the same config home (the same state an autostart launch
+    // sees). The preserved raw mode is still the selected stored state.
+    {
+        r1::ui::MainWindow reopened(makeTestBackend());
+        reopened.resize(900, 600);
+        reopened.show();
+        QCoreApplication::processEvents();
+        auto *color = named<StyledComboBox>(&reopened, "colorModeCombo");
+        CHECK(color && color->currentIndex() == 4);
+        CHECK(color && color->currentText().contains(QStringLiteral("Static")));
+        CHECK(reopened.appliedSettingsForTests().colorMode == 0);
+        CHECK(reopened.appliedSettingsForTests().preservedColorModeNibble == 0x01);
+
+        DeviceSettings captured;
+        int applyCalls = 0;
+        reopened.setApplyImplementationForTests(
+            [&captured, &applyCalls](const QString &, const DeviceSettings &settings) {
+                captured = settings;
+                ++applyCalls;
+                return ApplyResult::Ok;
+            });
+
+        // Applying only a DPI change must preserve the raw lighting mode.
+        auto *stage1 = named<DpiStageRow>(&reopened, "dpiStageRow1");
+        auto *apply = named<QPushButton>(&reopened, "performanceApplyButton");
+        CHECK(stage1 && apply);
+        if (stage1 && apply) {
+            stage1->setValue(1600);
+            QCoreApplication::processEvents();
+            reopened.setCurrentPage(0);
+            QCoreApplication::processEvents();
+            CHECK(apply->isEnabled());
+            apply->click();
+            CHECK(waitUntil([&]() {
+                return !reopened.isApplyingForTests() && applyCalls == 1;
+            }));
+        }
+        CHECK(applyCalls == 1);
+        CHECK(captured.dpiStages[0] == 1600);
+        CHECK(captured.colorMode == 0);
+        CHECK(captured.preservedColorModeNibble == 0x01);
+        const auto preservedReport =
+            r1::hardware::protocol::buildConfigReport(captured, false);
+        CHECK(preservedReport[3] == 0x10);
+        CHECK(preservedReport[8] == 0xFF);
+        DeviceSettings persisted = store.loadDeviceSettings();
+        CHECK(persisted.dpiStages[0] == 1600);
+        CHECK(persisted.colorMode == 0);
+        CHECK(persisted.preservedColorModeNibble == 0x01);
+        CHECK(reopened.appliedSettingsForTests().preservedColorModeNibble == 0x01);
+
+        // Explicitly choosing Neon changes the mode and drops the raw nibble.
+        reopened.setCurrentPage(1);
+        QCoreApplication::processEvents();
+        if (color) {
+            color->setCurrentIndex(2);
+            QCoreApplication::processEvents();
+            CHECK(color->currentText() == QStringLiteral("Neon"));
+        }
+        reopened.setCurrentPage(0);
+        QCoreApplication::processEvents();
+        if (apply) {
+            apply->click();
+            CHECK(waitUntil([&]() {
+                return !reopened.isApplyingForTests() && applyCalls == 2;
+            }));
+        }
+        CHECK(applyCalls == 2);
+        CHECK(captured.colorMode == 2);
+        CHECK(captured.preservedColorModeNibble == -1);
+        const auto changedReport =
+            r1::hardware::protocol::buildConfigReport(captured, false);
+        CHECK(changedReport[3] == 0x30);
+        CHECK(changedReport[8] == 0xFF);
+        persisted = store.loadDeviceSettings();
+        CHECK(persisted.colorMode == 2);
+        CHECK(persisted.preservedColorModeNibble == -1);
+        CHECK(color && color->count() == 4);
+        reopened.hide();
+        QCoreApplication::processEvents();
+    }
+
+    store.saveDeviceSettings(beforeSettings);
+    store.savePreferences(beforePreferences);
+    if (!autostartBefore)
+        CHECK(r1::system::setAutostartEnabled(false));
+}
+
+// M2: odd half-minute sleep values and the 41..60 deep-sleep range must be
+// preserved/supported without silent clamp or truncation, and unrelated Applies
+// must not overwrite the original raw values.
+void testSleepDeepSleepRangeAndRawPreservation()
+{
+    using namespace r1::hardware;
+    using namespace r1::core;
+    SettingsStore store;
+    const DeviceSettings beforeSettings = store.loadDeviceSettings();
+    const AppPreferences beforePreferences = store.loadPreferences();
+    store.saveDeviceSettings(DeviceSettings{});
+    AppPreferences preferences;
+    preferences.devicePath = QStringLiteral("/nonexistent");
+    store.savePreferences(preferences);
+
+    {
+        r1::ui::MainWindow window(makeTestBackend());
+        window.resize(900, 600);
+        window.show();
+        QCoreApplication::processEvents();
+
+        DeviceSnapshot snapshot;
+        snapshot.settings.pollingRate = 1;
+        snapshot.settings.colorMode = 1;
+        snapshot.settings.sleepMinutes = 3;
+        snapshot.settings.preservedSleepHalfMinutes = 7; // 3.5 min
+        snapshot.settings.deepSleepMinutes = 55;         // above old UI max 40
+        snapshot.settings.keyResponseMs = 8;
+        snapshot.colorModeRepresentable = true;
+        snapshot.storedColorModeNibble = 0x02;
+        window.setReadImplementationForTests([snapshot](const QString &) {
+            return okRead(snapshot);
+        });
+        CHECK(window.runReadForTests(QStringLiteral("/dev/input/mouse-test")));
+
+        auto *sleep = named<SmartSlider>(&window, "sleepTimeSlider");
+        auto *deep = named<SmartSlider>(&window, "deepSleepTimeSlider");
+        auto *sleepValue = named<QLabel>(&window, "sleepTimeValue");
+        auto *deepValue = named<QLabel>(&window, "deepSleepTimeValue");
+        auto *polling = named<StyledComboBox>(&window, "pollingRateCombo");
+        auto *apply = named<QPushButton>(&window, "performanceApplyButton");
+        CHECK(sleep && deep && sleepValue && deepValue && polling && apply);
+        CHECK(sleep && sleep->value() == 3);
+        CHECK(deep && deep->value() == 55);
+        CHECK(sleepValue && sleepValue->text() == QStringLiteral("3.5 min (preserved)"));
+        CHECK(deepValue && deepValue->text() == QStringLiteral("55 min"));
+        DeviceSettings persisted = store.loadDeviceSettings();
+        CHECK(persisted.sleepMinutes == 3);
+        CHECK(persisted.preservedSleepHalfMinutes == 7);
+        CHECK(persisted.deepSleepMinutes == 55);
+
+        DeviceSettings captured;
+        int applyCalls = 0;
+        window.setApplyImplementationForTests(
+            [&captured, &applyCalls](const QString &, const DeviceSettings &settings) {
+                captured = settings;
+                ++applyCalls;
+                return ApplyResult::Ok;
+            });
+
+        // Apply an unrelated change (polling rate): raw sleep/deep sleep remain.
+        if (polling && apply) {
+            polling->setCurrentIndex(2);
+            QCoreApplication::processEvents();
+            window.setCurrentPage(0);
+            QCoreApplication::processEvents();
+            apply->click();
+            CHECK(waitUntil([&]() {
+                return !window.isApplyingForTests() && applyCalls == 1;
+            }));
+        }
+        CHECK(applyCalls == 1);
+        CHECK(captured.pollingRate == 2);
+        CHECK(captured.sleepMinutes == 3);
+        CHECK(captured.preservedSleepHalfMinutes == 7);
+        CHECK(captured.deepSleepMinutes == 55);
+        auto report = protocol::buildConfigReport(captured, false);
+        CHECK(report[9] == 7);
+        const auto decoded =
+            protocol::decodeConfigReport(report.data(), static_cast<int>(report.size()));
+        CHECK(decoded.has_value());
+        if (decoded)
+            CHECK(decoded->deepSleepMinutes == 55);
+
+        // Explicitly editing the sleep control clears the raw preserved value.
+        if (sleep && sleepValue && apply) {
+            window.setCurrentPage(1);
+            QCoreApplication::processEvents();
+            sleep->setValue(8);
+            QCoreApplication::processEvents();
+            CHECK(sleepValue->text() == QStringLiteral("8 min"));
+            window.setCurrentPage(0);
+            QCoreApplication::processEvents();
+            apply->click();
+            CHECK(waitUntil([&]() {
+                return !window.isApplyingForTests() && applyCalls == 2;
+            }));
+        }
+        CHECK(applyCalls == 2);
+        CHECK(captured.sleepMinutes == 8);
+        CHECK(captured.preservedSleepHalfMinutes == -1);
+        report = protocol::buildConfigReport(captured, false);
+        CHECK(report[9] == 16);
+
+        // Upper boundaries: 29.5 min (59 half-minutes) and deep sleep 60.
+        DeviceSnapshot limits = snapshot;
+        limits.settings.sleepMinutes = 29;
+        limits.settings.preservedSleepHalfMinutes = 59;
+        limits.settings.deepSleepMinutes = 60;
+        window.setReadImplementationForTests([limits](const QString &) {
+            return okRead(limits);
+        });
+        CHECK(window.runReadForTests(QStringLiteral("/dev/input/mouse-test")));
+        CHECK(sleep && sleep->value() == 29);
+        CHECK(deep && deep->value() == 60);
+        CHECK(sleepValue && sleepValue->text() == QStringLiteral("29.5 min (preserved)"));
+        CHECK(deepValue && deepValue->text() == QStringLiteral("60 min"));
+        if (apply) {
+            window.setCurrentPage(0);
+            QCoreApplication::processEvents();
+            apply->click();
+            CHECK(waitUntil([&]() {
+                return !window.isApplyingForTests() && applyCalls == 3;
+            }));
+        }
+        CHECK(applyCalls == 3);
+        CHECK(captured.preservedSleepHalfMinutes == 59);
+        CHECK(captured.deepSleepMinutes == 60);
+        report = protocol::buildConfigReport(captured, false);
+        CHECK(report[9] == 59);
+        const auto limitsDecoded =
+            protocol::decodeConfigReport(report.data(), static_cast<int>(report.size()));
+        CHECK(limitsDecoded.has_value());
+        if (limitsDecoded) {
+            CHECK(limitsDecoded->sleepHalfMinutes == 59);
+            CHECK(limitsDecoded->deepSleepMinutes == 60);
+        }
+        window.hide();
+        QCoreApplication::processEvents();
+    }
+
+    // Closing and reopening keeps the preserved half-minute, the deep-sleep
+    // value above the old 40-minute ceiling, and the raw sleep byte.
+    {
+        r1::ui::MainWindow reopened(makeTestBackend());
+        reopened.resize(900, 600);
+        reopened.show();
+        QCoreApplication::processEvents();
+        auto *sleep = named<SmartSlider>(&reopened, "sleepTimeSlider");
+        auto *deep = named<SmartSlider>(&reopened, "deepSleepTimeSlider");
+        auto *sleepValue = named<QLabel>(&reopened, "sleepTimeValue");
+        auto *deepValue = named<QLabel>(&reopened, "deepSleepTimeValue");
+        CHECK(sleep && sleep->value() == 29);
+        CHECK(deep && deep->value() == 60);
+        CHECK(sleepValue && sleepValue->text() == QStringLiteral("29.5 min (preserved)"));
+        CHECK(deepValue && deepValue->text() == QStringLiteral("60 min"));
+        CHECK(reopened.appliedSettingsForTests().sleepMinutes == 29);
+        CHECK(reopened.appliedSettingsForTests().preservedSleepHalfMinutes == 59);
+        CHECK(reopened.appliedSettingsForTests().deepSleepMinutes == 60);
+        const DeviceSettings persisted = store.loadDeviceSettings();
+        CHECK(persisted.preservedSleepHalfMinutes == 59);
+        CHECK(persisted.deepSleepMinutes == 60);
+        reopened.hide();
+        QCoreApplication::processEvents();
+    }
+
+    store.saveDeviceSettings(beforeSettings);
+    store.savePreferences(beforePreferences);
+}
+
+// B3: while a read is in flight every editor and device control is locked, and
+// a busy device is reported differently from a sleeping/unreachable one.
+void testReadLocksEditingAndDistinguishesBusyFromSleeping()
+{
+    using namespace r1::hardware;
+    r1::ui::MainWindow window(makeTestBackend());
+    window.resize(900, 600);
+    window.show();
+    QCoreApplication::processEvents();
+
+    auto *read = named<QPushButton>(&window, "readFromMouseButton");
+    auto *device = named<StyledComboBox>(&window, "deviceCombo");
+    auto *showAll = named<ToggleSwitch>(&window, "showAllToggle");
+    auto *color = named<StyledComboBox>(&window, "colorModeCombo");
+    auto *sleep = named<SmartSlider>(&window, "sleepTimeSlider");
+    auto *deep = named<SmartSlider>(&window, "deepSleepTimeSlider");
+    auto *profile = named<StyledComboBox>(&window, "profileCombo");
+    auto *stage1 = named<DpiStageRow>(&window, "dpiStageRow1");
+    auto *ok = named<QPushButton>(&window, "settingsOkButton");
+    auto *cancel = named<QPushButton>(&window, "settingsCancelButton");
+    auto *performanceApply = named<QPushButton>(&window, "performanceApplyButton");
+    auto *powerApply = named<QPushButton>(&window, "powerApplyButton");
+    auto *profileApply = named<QPushButton>(&window, "profileApplyButton");
+    auto *refresh = named<IconButton>(&window, "refreshDevicesButton");
+    CHECK(read && device && showAll && color && sleep && deep && profile && stage1
+          && ok && cancel && performanceApply && powerApply && profileApply && refresh);
+    if (!read || !device || !showAll || !color || !sleep || !deep || !profile
+        || !stage1 || !ok || !cancel || !performanceApply || !powerApply
+        || !profileApply || !refresh) {
+        return;
+    }
+
+    window.setCurrentPage(2);
+    QCoreApplication::processEvents();
+    CHECK(read->isEnabled());
+
+    QSemaphore release;
+    window.setReadImplementationForTests([&release](const QString &) {
+        release.acquire();
+        return failedRead(ReadStatus::Busy);
+    });
+    read->click();
+    QCoreApplication::processEvents();
+    CHECK(window.isReadingForTests());
+    CHECK(!device->isEnabled());
+    CHECK(!showAll->isEnabled());
+    CHECK(!color->isEnabled());
+    CHECK(!sleep->isEnabled());
+    CHECK(!deep->isEnabled());
+    CHECK(!profile->isEnabled());
+    CHECK(!stage1->isEnabled());
+    CHECK(!ok->isEnabled());
+    CHECK(!cancel->isEnabled());
+    CHECK(!performanceApply->isEnabled());
+    CHECK(!powerApply->isEnabled());
+    CHECK(!profileApply->isEnabled());
+    CHECK(!refresh->isEnabled());
+    CHECK(!read->isEnabled());
+
+    release.release();
+    CHECK(waitUntil([&]() { return !window.isReadingForTests(); }));
+    CHECK(window.lastReadStatusForTests() == ReadStatus::Busy);
+    CHECK(window.lastReadDialogTitleForTests() == QStringLiteral("Device busy"));
+    CHECK(window.lastReadDialogTextForTests().contains(QStringLiteral("Another application")));
+    CHECK(!window.lastReadDialogTextForTests().contains(QStringLiteral("Wake it")));
+    CHECK(device->isEnabled());
+    CHECK(showAll->isEnabled());
+    CHECK(color->isEnabled());
+    CHECK(ok->isEnabled());
+    CHECK(read->isEnabled());
+
+    window.setReadImplementationForTests([](const QString &) {
+        return failedRead(ReadStatus::DeviceUnavailable);
+    });
+    CHECK(!window.runReadForTests(QStringLiteral("/dev/input/mouse-test")));
+    CHECK(window.lastReadStatusForTests() == ReadStatus::DeviceUnavailable);
+    CHECK(window.lastReadDialogTitleForTests() == QStringLiteral("Read failed"));
+    CHECK(window.lastReadDialogTextForTests().contains(QStringLiteral("Wake it")));
+
+    window.setReadImplementationForTests([](const QString &) {
+        return failedRead(ReadStatus::TransferFailed);
+    });
+    CHECK(!window.runReadForTests(QStringLiteral("/dev/input/mouse-test")));
+    CHECK(window.lastReadStatusForTests() == ReadStatus::TransferFailed);
+    CHECK(window.lastReadDialogTitleForTests() == QStringLiteral("Read failed"));
+    CHECK(window.lastReadDialogTextForTests().contains(QStringLiteral("Wake it")));
+
+    window.setReadImplementationForTests(safeRead());
+    window.hide();
+    QCoreApplication::processEvents();
+}
+
+// A2: UI paths (including Settings -> OK) never reach the USB layer, and the
+// default CTest environment locks the hardware gate even if a seam were missed.
+void testUiPathsNeverReachLibusb()
+{
+    using namespace r1::hardware;
+    CHECK(hardwareDisabledForTests());
+
+    r1::core::SettingsStore store;
+    const r1::core::AppPreferences beforePreferences = store.loadPreferences();
+
+    // Even direct backend calls are refused by the process-wide test gate
+    // before libusb_init/open/detach/claim or any endpoint read.
+    usb_stats::resetCounters();
+    CHECK(!readBattery(QStringLiteral("/dev/input/mouse0")).available);
+    const ReadResult gatedRead = readSettings(QStringLiteral("/dev/input/mouse0"));
+    CHECK(!gatedRead.ok());
+    CHECK(!gatedRead.snapshot.has_value());
+    CHECK(applySettings(QStringLiteral("/dev/input/mouse0"), r1::core::DeviceSettings{})
+          == ApplyResult::DeviceResolutionFailed);
+    CHECK(usb_stats::counters().openAttempts == 0);
+    CHECK(usb_stats::counters().interfacesClaimed == 0);
+    CHECK(enumerateInputDevices(false).isEmpty());
+
+    // And with the synthetic backend, Settings -> OK, Show All, Refresh, Read,
+    // Cancel and Apply all complete without touching libusb.
+    usb_stats::resetCounters();
+    {
+        r1::ui::MainWindow window(makeTestBackend());
+        window.resize(900, 600);
+        window.show();
+        QCoreApplication::processEvents();
+
+        window.setCurrentPage(2);
+        QCoreApplication::processEvents();
+        auto *ok = named<QPushButton>(&window, "settingsOkButton");
+        auto *cancel = named<QPushButton>(&window, "settingsCancelButton");
+        auto *showAll = named<ToggleSwitch>(&window, "showAllToggle");
+        auto *refresh = named<IconButton>(&window, "refreshDevicesButton");
+        auto *read = named<QPushButton>(&window, "readFromMouseButton");
+        CHECK(ok && cancel && showAll && refresh && read);
+        if (ok) {
+            ok->click();
+            QCoreApplication::processEvents();
+        }
+        if (showAll) {
+            showAll->click();
+            QCoreApplication::processEvents();
+            showAll->click();
+            QCoreApplication::processEvents();
+        }
+        if (refresh) {
+            refresh->click();
+            QCoreApplication::processEvents();
+        }
+        if (read && read->isEnabled()) {
+            read->click();
+            CHECK(waitUntil([&]() { return !window.isReadingForTests(); }));
+        }
+        if (cancel) {
+            cancel->click();
+            QCoreApplication::processEvents();
+        }
+        window.setCurrentPage(0);
+        QCoreApplication::processEvents();
+        auto *apply = named<QPushButton>(&window, "performanceApplyButton");
+        CHECK(apply && apply->isEnabled());
+        if (apply && apply->isEnabled()) {
+            apply->click();
+            CHECK(waitUntil([&]() { return !window.isApplyingForTests(); }));
+        }
+        CHECK(usb_stats::counters().openAttempts == 0);
+        CHECK(usb_stats::counters().interfacesClaimed == 0);
+        window.hide();
+        QCoreApplication::processEvents();
+    }
+
+    store.savePreferences(beforePreferences);
 }
 
 void testEmptyDeviceComboExplainsItself(r1::ui::MainWindow &window)
@@ -805,7 +1402,7 @@ void testKeyboardShortcutsAndSafeQuit(r1::ui::MainWindow &window)
     window.requestQuitForTests();
     CHECK(window.quitRequestedForTests());
     CHECK(!window.isQuitDeferredForTests());
-    window.setApplyImplementationForTests({});
+    window.setApplyImplementationForTests(safeApply());
 
     // A quit while an Apply runs is deferred until the operation completes.
     r1::core::SettingsStore store;
@@ -840,15 +1437,14 @@ void testKeyboardShortcutsAndSafeQuit(r1::ui::MainWindow &window)
         CHECK(window.quitRequestedForTests());
     }
     release.release();
-    window.setApplyImplementationForTests({});
+    window.setApplyImplementationForTests(safeApply());
 
     // A quit while a read runs is deferred too.
     QSemaphore readRelease;
     window.setReadImplementationForTests(
-        [&readRelease](const QString &)
-            -> std::optional<r1::hardware::DeviceSnapshot> {
+        [&readRelease](const QString &) {
             readRelease.acquire();
-            return std::nullopt;
+            return failedRead(r1::hardware::ReadStatus::TransferFailed);
         });
     auto *read = named<QPushButton>(&window, "readFromMouseButton");
     CHECK(read != nullptr);
@@ -867,7 +1463,7 @@ void testKeyboardShortcutsAndSafeQuit(r1::ui::MainWindow &window)
         CHECK(!window.isQuitDeferredForTests());
     }
     readRelease.release();
-    window.setReadImplementationForTests({});
+    window.setReadImplementationForTests(safeRead());
 
     // Leave the confirmed state exactly as this test found it.
     window.setApplyImplementationForTests(
@@ -875,7 +1471,7 @@ void testKeyboardShortcutsAndSafeQuit(r1::ui::MainWindow &window)
             return r1::hardware::ApplyResult::Ok;
         });
     window.runApplyForTests(QStringLiteral("/dev/input/mouse-test"), confirmedBefore);
-    window.setApplyImplementationForTests({});
+    window.setApplyImplementationForTests(safeApply());
 }
 
 void testButtonLabelsNotClipped(r1::ui::MainWindow &window)
@@ -958,6 +1554,8 @@ void testResponsiveLayout(r1::ui::MainWindow &window)
 int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    // Safe even when the binary is run directly, not only through CTest.
+    qputenv("R1_TEST_DISABLE_HARDWARE", "1");
     QTemporaryDir configHome;
     if (!configHome.isValid()) {
         std::printf("FAIL: could not create temporary config directory\n");
@@ -977,7 +1575,7 @@ int main(int argc, char **argv)
     store.savePreferences(preferences);
     store.setLastKnownBatteryPercent(-1);
 
-    r1::ui::MainWindow window;
+    r1::ui::MainWindow window(makeTestBackend());
     window.resize(1336, 754);
     window.show();
     QCoreApplication::processEvents();
@@ -993,6 +1591,10 @@ int main(int argc, char **argv)
     testPersistenceOnlyAfterConfirmedApply(window);
     testShowAllIsInspectionOnly(window);
     testReadFromMouseFillsAndPersists(window);
+    testPreservedLightingModeSurvivesReopenAndAutostart();
+    testSleepDeepSleepRangeAndRawPreservation();
+    testReadLocksEditingAndDistinguishesBusyFromSleeping();
+    testUiPathsNeverReachLibusb();
     testSettingsControls(window, r1::system::autostartEntryPath());
     testContrastAndFontFallback(window);
     testKeyboardShortcutsAndSafeQuit(window);

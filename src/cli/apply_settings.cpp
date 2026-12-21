@@ -1,3 +1,4 @@
+#include "cli/cli_support.h"
 #include "core/device_settings.h"
 #include "core/settings_store.h"
 #include "hardware/device_discovery.h"
@@ -43,8 +44,7 @@ int main(int argc, char **argv)
 
     const QString devicePath = awaitDeviceNode();
     if (devicePath.isEmpty()) {
-        reportError(QStringLiteral(
-            "No Attack Shark mouse found (expected USB IDs 1d57:fa60 or 1d57:fa61)."));
+        reportError(r1::cli::missingDeviceMessage());
         return 1;
     }
 
@@ -55,18 +55,8 @@ int main(int argc, char **argv)
     // error from a foreign HID interface.
     const QList<r1::hardware::InputDeviceInfo> matches =
         r1::hardware::enumerateInputDevices(false);
-    bool authorized = false;
-    for (const r1::hardware::InputDeviceInfo &candidate : matches) {
-        if (candidate.devnode == devicePath
-            && r1::hardware::isAuthorizedDevice(candidate)) {
-            authorized = true;
-            break;
-        }
-    }
-    if (!authorized) {
-        reportError(QStringLiteral(
-            "Refusing to write to %1: it is not a supported Attack Shark device "
-            "(1d57:fa60, 1d57:fa61 or 1d57:fa55).").arg(devicePath));
+    if (!r1::cli::isAuthorizedDevicePath(devicePath, matches)) {
+        reportError(r1::cli::unauthorizedDeviceMessage(devicePath));
         return 1;
     }
 

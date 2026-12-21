@@ -57,6 +57,20 @@ pre-1.0.
   run never touches the user's mouse.
 - New `R1_ENABLE_FAULT_INJECTION` option (default `OFF`) for the rollback hooks,
   refused at configure time in Release/MinSizeRel builds.
+- Lighting modes and sleep values with no UI entry are preserved verbatim:
+  `DeviceSettings` carries `preservedColorModeNibble` (firmware modes Static,
+  StaticDpi, BreathingDpi) and `preservedSleepHalfMinutes` (odd half-minutes),
+  both persisted by `SettingsStore`. Applying an unrelated setting or reopening
+  the app sends the original bytes back; only an explicit user choice replaces
+  them. The Deep Sleep control now covers the protocol's full `1..60` range.
+- `MainWindow` takes an injectable `HardwareBackend` (apply, read, battery,
+  discovery, preferred device and location resolver) so the UI tests run
+  entirely against synthetic data. Every default CTest entry point also runs
+  with `R1_TEST_DISABLE_HARDWARE=1`, which blocks libudev discovery, node
+  resolution and `UsbSession::open()` before libusb can touch a real device.
+- The headless helper's final device guard moved to `src/cli/cli_support.*`,
+  so the CLI path and its messages (including `1d57:fa55`) are unit-tested
+  directly rather than only through the executable.
 
 ### Changed
 - Settings Apply in the GUI runs on a background worker while the Apply buttons
@@ -102,6 +116,28 @@ pre-1.0.
   verification path.
 
 ### Fixed
+- Reading an unrepresentable lighting mode used to flatten it to Disabled;
+  applying another setting then wrote Disabled to the mouse. The raw nibble is
+  now preserved through read, save, reopen/autostart and later Applies until
+  the user explicitly picks a lighting mode.
+- `decodeDpiReport()` now rejects `activeStage` outside `1..6` instead of
+  passing it through, and `readSettings()` returns a typed failure with no
+  partial snapshot, no silent fallback to stage 2 and no persistence when any
+  report is malformed.
+- Deep sleep values `41..60` and odd half-minute sleep values were silently
+  clamped/truncated on read. The UI now exposes `1..60` deep sleep, the raw
+  half-minute sleep value is preserved, and out-of-range protocol values are
+  rejected by the decoder instead of being persisted.
+- `decodePollingReport()` now requires the full 9-byte Report `0x06` with the
+  documented zero tail bytes instead of accepting a truncated/short frame.
+- The GUI now locks editors, device selection and Settings actions while a read
+  is in flight, and distinguishes a busy device from a sleeping/unreachable one
+  and from an invalid response.
+- The CLI's "no device found" and "refusing to write" messages now list the
+  legacy viable wired ID `1d57:fa55`; documentation marks that ID as recognized
+  but never physically validated.
+- The desktop workflow now also runs on `fix/**` branches pushed to the private
+  backup.
 - Off-grid DPI values were displayed but encoded as a different step: a request
   for `12001` was written as the `0x8e` register, which the firmware reports as
   `12100`, so the UI and the mouse disagreed. Values are snapped down to the

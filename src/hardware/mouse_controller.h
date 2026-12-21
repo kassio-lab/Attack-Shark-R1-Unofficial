@@ -55,16 +55,44 @@ struct DeviceSnapshot {
     core::DeviceSettings settings;
     int storedColorModeNibble = 0;
     // False when the firmware lighting mode is one of Static/StaticDpi/
-    // BreathingDpi, which have no entry in this UI; settings.colorMode then
-    // keeps the Disabled default and must not be treated as the stored mode.
+    // BreathingDpi, which have no entry in this UI; settings.colorMode keeps
+    // the Disabled default, settings.preservedColorModeNibble holds the raw
+    // nibble, and it must not be treated as the stored mode.
     bool colorModeRepresentable = false;
 };
 
+// Decode the three raw read-back reports into a snapshot without touching
+// USB. Returns std::nullopt when any report is malformed, activeStage is
+// outside 1..6, or a DPI stage register is unrecognized. Unrepresentable
+// lighting modes and odd half-minute sleep values are preserved in the
+// DeviceSettings raw-value fields instead of being flattened.
+std::optional<DeviceSnapshot> decodeDeviceSnapshot(
+    const std::vector<uint8_t> &pollingReport,
+    const std::vector<uint8_t> &configReport,
+    const std::vector<uint8_t> &dpiReport);
+
+enum class ReadStatus {
+    Ok,
+    UnsupportedDevice,
+    DeviceResolutionFailed,
+    Busy,
+    DeviceUnavailable,
+    TransferFailed,
+    InvalidResponse,
+};
+
+struct ReadResult {
+    ReadStatus status = ReadStatus::InvalidResponse;
+    std::optional<DeviceSnapshot> snapshot;
+
+    bool ok() const { return status == ReadStatus::Ok && snapshot.has_value(); }
+};
+
 // Reads the current settings from the device (polling rate, lighting/debounce
-// configuration and DPI/sensor report) without writing anything. Returns
-// std::nullopt when the node is not an authorized Attack Shark device, the
-// device is busy or unreachable, or the reports cannot be decoded.
-std::optional<DeviceSnapshot> readSettings(const QString &devnode);
+// configuration and DPI/sensor report) without writing anything. Returns a
+// ReadResult whose status distinguishes a busy device from an unreachable or
+// sleeping one and from malformed reports.
+ReadResult readSettings(const QString &devnode);
 
 // True only for ApplyResult::Ok. Callers persist hardware settings from this
 // predicate alone, so a rolled-back or partially applied session is never

@@ -40,7 +40,7 @@ O código atual é uma implementação independente organizada em camadas própr
 - **Read from mouse** lê do dispositivo as configurações atuais de polling, DPI, energia e iluminação (Relatório `0xA0`, somente leitura) e preenche o editor com elas.
 
 ### Energia e iluminação
-- Temporizador de suspensão (1–30 minutos) e de suspensão profunda (1–40 minutos).
+- Temporizador de suspensão (1–30 minutos) e de suspensão profunda (1–60 minutos).
 - Seletor de modo de iluminação: Disabled, Breathing, Neon e Color Breathing.
 
 > **A iluminação é armazenada, mas não é visível em toda unidade.** O firmware

@@ -97,6 +97,33 @@ private:
 };
 
 constexpr auto kAppTitle = "Attack Shark R1 Unofficial";
+constexpr int kPreservedColorItem = 4;
+
+QString preservedLightingModeName(int nibble)
+{
+    switch (nibble) {
+    case 0x01:
+        return QStringLiteral("Static");
+    case 0x05:
+        return QStringLiteral("StaticDpi");
+    case 0x06:
+        return QStringLiteral("BreathingDpi");
+    default:
+        return QStringLiteral("firmware mode %1").arg(nibble);
+    }
+}
+
+QString preservedLightingItemText(int nibble)
+{
+    return QStringLiteral("Preserved (%1)").arg(preservedLightingModeName(nibble));
+}
+
+QString formatHalfMinutes(int halfMinutes)
+{
+    if (halfMinutes % 2 == 0)
+        return QStringLiteral("%1 min").arg(halfMinutes / 2);
+    return QStringLiteral("%1.5 min").arg(halfMinutes / 2);
+}
 
 QString const kFieldLabelColor = QStringLiteral("#a4abb1");
 QString const kValueColor = QStringLiteral("#e9ebed");
@@ -135,7 +162,18 @@ QString scrollBarStyle(int width, int minHeight, int radius)
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent)
+    : MainWindow(HardwareBackend{}, parent)
+{
+}
+
+MainWindow::MainWindow(const HardwareBackend &backend, QWidget *parent)
+    : QMainWindow(parent),
+      m_applyImplementation(backend.apply),
+      m_readImplementation(backend.read),
+      m_batteryImplementation(backend.battery),
+      m_enumerateDevicesImplementation(backend.enumerateDevices),
+      m_preferredDeviceImplementation(backend.preferredDevice),
+      m_locationResolverImplementation(backend.resolveLocation)
 {
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground, true);
@@ -519,9 +557,14 @@ PageWidget *MainWindow::createPowerPage()
                                  m_sleepValue, 1, 30, card1));
     UiTheme::addGap(c1, 27, false, card1);
     c1->addWidget(makeTimerBlock(QStringLiteral("Deep Sleep Time"), m_deepSlider,
-                                 m_deepValue, 1, 40, card1));
+                                 m_deepValue, 1, core::kMaxDeepSleepMinutes, card1));
 
-    connect(m_sleepSlider, &SmartSlider::valueChanged, this, [this](int) { updateValueLabels(); });
+    connect(m_sleepSlider, &SmartSlider::valueChanged, this, [this](int) {
+        // A user edit replaces any preserved odd half-minute value. Programmatic
+        // updates in applySettingsToUi() block signals, so they do not clear it.
+        m_preservedSleepHalfMinutes = -1;
+        updateValueLabels();
+    });
     connect(m_deepSlider, &SmartSlider::valueChanged, this, [this](int) { updateValueLabels(); });
 
     // --- Lighting card ---
@@ -1018,12 +1061,12 @@ void MainWindow::loadSettings()
     // switching to some other device.
     if (!devPath.isEmpty()) {
         const std::optional<hardware::UsbLocation> location =
-            hardware::resolveUsbLocation(devPath);
+            resolveDeviceLocation(devPath);
         if (location && !hardware::isAuthorizedDevice(*location))
             devPath.clear();
     }
     if (devPath.isEmpty())
-        devPath = hardware::findPreferredAttackSharkDevice();
+        devPath = preferredDevice();
     if (!devPath.isEmpty()) {
         m_currentDevicePath = devPath;
         loadDeviceAndBattery(devPath, false);
@@ -1055,15 +1098,50 @@ void MainWindow::setApplyImplementationForTests(ApplyImplementation implementati
     m_applyImplementation = std::move(implementation);
 }
 
+QList<hardware::InputDeviceInfo> MainWindow::discoverDevices(bool allDevices) const
+{
+    if (m_enumerateDevicesImplementation)
+        return m_enumerateDevicesImplementation(allDevices);
+    return hardware::enumerateInputDevices(allDevices);
+}
+
+QString MainWindow::preferredDevice() const
+{
+    if (m_preferredDeviceImplementation)
+        return m_preferredDeviceImplementation();
+    return hardware::findPreferredAttackSharkDevice();
+}
+
+std::optional<hardware::UsbLocation> MainWindow::resolveDeviceLocation(
+    const QString &devicePath) const
+{
+    if (m_locationResolverImplementation)
+        return m_locationResolverImplementation(devicePath);
+    return hardware::resolveUsbLocation(devicePath);
+}
+
 core::DeviceSettings MainWindow::collectSettings() const
 {
     core::DeviceSettings settings;
-    settings.colorMode = m_colorCombo->currentIndex();
+    const int colorIndex = m_colorCombo->currentIndex();
+    if (colorIndex == kPreservedColorItem && m_preservedColorModeNibble >= 0) {
+        settings.colorMode = 0;
+        settings.preservedColorModeNibble = m_preservedColorModeNibble;
+    } else if (colorIndex == kPreservedColorItem) {
+        // Defensive: the preserved entry is only present while a raw nibble is
+        // known. Never turn a stale row into "Color Breathing".
+        settings.colorMode = 0;
+        settings.preservedColorModeNibble = -1;
+    } else {
+        settings.colorMode = qBound(0, colorIndex, core::kMaxColorMode);
+        settings.preservedColorModeNibble = -1;
+    }
     settings.pollingRate = m_pollingCombo->currentIndex();
     settings.angleSnap = m_angleToggle->isChecked();
     settings.rippleControl = m_rippleToggle->isChecked();
     settings.keyResponseMs = m_keyRespSlider->value();
     settings.sleepMinutes = m_sleepSlider->value();
+    settings.preservedSleepHalfMinutes = m_preservedSleepHalfMinutes;
     settings.deepSleepMinutes = m_deepSlider->value();
     for (int i = 0; i < core::DeviceSettings::kDpiStageCount; ++i)
         settings.dpiStages[i] = m_dpiRows[i]->value();
@@ -1073,17 +1151,76 @@ core::DeviceSettings MainWindow::collectSettings() const
 
 void MainWindow::applySettingsToUi(const core::DeviceSettings &settings)
 {
-    m_colorCombo->setCurrentIndex(settings.colorMode);
+    {
+        const QSignalBlocker blocker(m_colorCombo);
+        if (settings.preservedColorModeNibble >= 0) {
+            const QString text = preservedLightingItemText(settings.preservedColorModeNibble);
+            if (m_colorCombo->count() > kPreservedColorItem)
+                m_colorCombo->setItemText(kPreservedColorItem, text);
+            else
+                m_colorCombo->addItem(text);
+            m_preservedColorModeNibble = settings.preservedColorModeNibble;
+            m_colorCombo->setCurrentIndex(kPreservedColorItem);
+        } else {
+            if (m_colorCombo->count() > kPreservedColorItem)
+                m_colorCombo->removeItem(kPreservedColorItem);
+            m_preservedColorModeNibble = -1;
+            m_colorCombo->setCurrentIndex(
+                qBound(0, settings.colorMode, core::kMaxColorMode));
+        }
+    }
     m_pollingCombo->setCurrentIndex(settings.pollingRate);
     setToggleSilently(m_angleToggle, settings.angleSnap);
     setToggleSilently(m_rippleToggle, settings.rippleControl);
-    m_sleepSlider->setValue(settings.sleepMinutes);
+    {
+        const QSignalBlocker blocker(m_sleepSlider);
+        m_preservedSleepHalfMinutes = settings.preservedSleepHalfMinutes;
+        m_sleepSlider->setValue(settings.sleepMinutes);
+    }
     m_deepSlider->setValue(settings.deepSleepMinutes);
     m_keyRespSlider->setValue(settings.keyResponseMs);
     for (int i = 0; i < core::DeviceSettings::kDpiStageCount; ++i)
         m_dpiRows[i]->setValue(settings.dpiStages[i]);
     applyDpiSelection(settings.activeStage);
     updateValueLabels();
+}
+
+void MainWindow::setEditingEnabled(bool enabled)
+{
+    const QList<QWidget *> editors = {
+        m_colorCombo,
+        m_pollingCombo,
+        m_keyRespSlider,
+        m_angleToggle,
+        m_rippleToggle,
+        m_sleepSlider,
+        m_deepSlider,
+        m_deviceCombo,
+        m_showAllToggle,
+        m_profileCombo,
+        m_startupToggle,
+        m_minimizeTrayToggle,
+    };
+    for (QWidget *editor : editors) {
+        if (editor)
+            editor->setEnabled(enabled);
+    }
+    for (DpiStageRow *row : m_dpiRows) {
+        if (row)
+            row->setEnabled(enabled);
+    }
+    const char *names[] = {
+        "profileApplyButton",
+        "refreshDevicesButton",
+        "settingsOkButton",
+        "settingsCancelButton",
+    };
+    for (const char *name : names) {
+        // Refresh is an IconButton (QAbstractButton), the others are
+        // QPushButton, so look them up through their common base.
+        if (auto *button = findChild<QAbstractButton *>(QString::fromLatin1(name)))
+            button->setEnabled(enabled);
+    }
 }
 
 void MainWindow::updateValueLabels()
@@ -1093,7 +1230,13 @@ void MainWindow::updateValueLabels()
     m_keyRespValue->setText(QString::number(m_keyRespSlider->value()) + QStringLiteral(" ms"));
     m_angleValue->setText(m_angleToggle->isChecked() ? QStringLiteral("On") : QStringLiteral("Off"));
     m_rippleValue->setText(m_rippleToggle->isChecked() ? QStringLiteral("On") : QStringLiteral("Off"));
-    m_sleepValue->setText(QString::number(m_sleepSlider->value()) + QStringLiteral(" min"));
+    if (m_preservedSleepHalfMinutes > 0) {
+        m_sleepValue->setText(formatHalfMinutes(m_preservedSleepHalfMinutes)
+                              + QStringLiteral(" (preserved)"));
+    } else {
+        m_sleepValue->setText(QString::number(m_sleepSlider->value())
+                              + QStringLiteral(" min"));
+    }
     m_deepValue->setText(QString::number(m_deepSlider->value()) + QStringLiteral(" min"));
     updateActiveColorLabel();
 }
@@ -1136,7 +1279,7 @@ void MainWindow::onDpiRowSelected(int index)
 
 void MainWindow::onApplyClicked()
 {
-    if (m_applyWatcher)
+    if (m_applyWatcher || m_readWatcher)
         return;
     if (m_currentDevicePath.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("Error"),
@@ -1150,7 +1293,7 @@ void MainWindow::onApplyClicked()
     // The injected test implementation replaces the hardware write entirely.
     if (!m_applyImplementation) {
         const std::optional<hardware::UsbLocation> location =
-            hardware::resolveUsbLocation(m_currentDevicePath);
+            resolveDeviceLocation(m_currentDevicePath);
         if (location && !hardware::isAuthorizedDevice(*location)) {
             QMessageBox::warning(
                 this, QStringLiteral("Unsupported device"),
@@ -1254,7 +1397,7 @@ void MainWindow::onReadFromMouseClicked()
     }
 
     const std::optional<hardware::UsbLocation> location =
-        hardware::resolveUsbLocation(m_currentDevicePath);
+        resolveDeviceLocation(m_currentDevicePath);
     if (!m_readImplementation && (!location || !hardware::isAuthorizedDevice(*location))) {
         QMessageBox::warning(
             this, QStringLiteral("Unsupported device"),
@@ -1273,14 +1416,16 @@ void MainWindow::startRead(const QString &devicePath)
         return;
 
     m_readDevicePath = devicePath;
+    // The read result replaces the whole editor and is persisted, so edits and
+    // device switches are blocked while it is in flight.
+    setEditingEnabled(false);
     setReadControlsEnabled(false);
     if (m_titleBar)
         m_titleBar->setStatusText(QStringLiteral("Reading settings from the mouse\u2026"));
 
     const ReadImplementation implementation = m_readImplementation;
-    m_readWatcher = new QFutureWatcher<std::optional<hardware::DeviceSnapshot>>(this);
-    connect(m_readWatcher,
-            &QFutureWatcher<std::optional<hardware::DeviceSnapshot>>::finished,
+    m_readWatcher = new QFutureWatcher<hardware::ReadResult>(this);
+    connect(m_readWatcher, &QFutureWatcher<hardware::ReadResult>::finished,
             this, &MainWindow::onReadFinished);
     if (implementation) {
         m_readWatcher->setFuture(QtConcurrent::run([implementation, devicePath]() {
@@ -1298,18 +1443,33 @@ void MainWindow::onReadFinished()
     if (!m_readWatcher)
         return;
 
-    const std::optional<hardware::DeviceSnapshot> snapshot = m_readWatcher->result();
+    const hardware::ReadResult result = m_readWatcher->result();
+    const QString readPath = m_readDevicePath;
+    m_lastReadStatus = result.status;
     m_readWatcher->deleteLater();
     m_readWatcher = nullptr;
+    setEditingEnabled(true);
     setReadControlsEnabled(true);
     m_readDevicePath.clear();
 
-    if (!snapshot) {
+    if (!result.ok()) {
         if (m_titleBar)
             m_titleBar->setStatusText(QString());
-        showReadDialog(true, QStringLiteral("Read failed"),
-                       QStringLiteral("Could not read the settings from the mouse. Wake it "
-                                      "and try again; nothing was changed."));
+        if (result.status == hardware::ReadStatus::Busy) {
+            showReadDialog(true, QStringLiteral("Device busy"),
+                           QStringLiteral("Another application is using the Attack Shark "
+                                          "mouse. Wait for it to finish and try again; "
+                                          "nothing was changed."));
+        } else if (result.status == hardware::ReadStatus::UnsupportedDevice) {
+            showReadDialog(true, QStringLiteral("Unsupported device"),
+                           QStringLiteral("\"%1\" is not a supported Attack Shark mouse; "
+                                          "its settings cannot be read. Nothing was changed.")
+                               .arg(readPath));
+        } else {
+            showReadDialog(true, QStringLiteral("Read failed"),
+                           QStringLiteral("Could not read the settings from the mouse. Wake it "
+                                          "and try again; nothing was changed."));
+        }
         if (m_quitAfterApply) {
             m_quitAfterApply = false;
             onQuitTriggered();
@@ -1317,24 +1477,34 @@ void MainWindow::onReadFinished()
         return;
     }
 
+    hardware::DeviceSnapshot snapshot = *result.snapshot;
+    if (!snapshot.colorModeRepresentable && snapshot.settings.preservedColorModeNibble < 0
+        && snapshot.storedColorModeNibble >= 0) {
+        snapshot.settings.preservedColorModeNibble = snapshot.storedColorModeNibble;
+    }
+    if (snapshot.colorModeRepresentable)
+        snapshot.settings.preservedColorModeNibble = -1;
+
     // The device is the source of truth for its own configuration: the editor
     // and the persisted state both move to what was just read, without writing
-    // anything to the mouse.
-    m_lastSnapshotSettings = snapshot->settings;
-    m_lastSnapshotColorRepresentable = snapshot->colorModeRepresentable;
-    m_lastSnapshotColorNibble = snapshot->storedColorModeNibble;
-    m_appliedSettings = snapshot->settings;
+    // anything to the mouse. Raw lighting/sleep values the UI cannot show stay
+    // in the snapshot and are persisted so a later Apply keeps them.
+    m_lastSnapshotSettings = snapshot.settings;
+    m_lastSnapshotColorRepresentable = snapshot.colorModeRepresentable;
+    m_lastSnapshotColorNibble = snapshot.storedColorModeNibble;
+    m_appliedSettings = snapshot.settings;
     m_store.saveDeviceSettings(m_appliedSettings);
     applySettingsToUi(m_appliedSettings);
     if (m_titleBar)
         m_titleBar->setStatusText(QString());
 
-    QString detail = QStringLiteral("Settings read from %1.").arg(m_currentDevicePath);
-    if (!snapshot->colorModeRepresentable) {
-        detail += QStringLiteral(" The stored lighting mode (firmware value %1) has no "
-                                 "entry in this UI, so it is shown as Disabled and will "
-                                 "be kept until you choose another mode.")
-                      .arg(snapshot->storedColorModeNibble);
+    QString detail = QStringLiteral("Settings read from %1.").arg(readPath);
+    if (!snapshot.colorModeRepresentable) {
+        detail += QStringLiteral(" The stored lighting mode (firmware value %1: %2) has no "
+                                 "entry in this UI, so it is preserved unchanged and will "
+                                 "only be replaced when you choose another mode.")
+                      .arg(snapshot.storedColorModeNibble)
+                      .arg(preservedLightingModeName(snapshot.storedColorModeNibble));
     }
     showReadDialog(false, QStringLiteral("Read from mouse"), detail);
 
@@ -1444,13 +1614,12 @@ void MainWindow::onApplyFinished()
     if (m_titleBar)
         m_titleBar->setStatusText(QString());
 
+    applySettingsToUi(settings);
     if (!profileName.isEmpty()) {
-        applySettingsToUi(settings);
         showApplyDialog(false, QStringLiteral("Success"),
                         QStringLiteral("Profile \"%1\" applied to %2.")
                             .arg(profileName, devicePath));
     } else {
-        updateValueLabels();
         showDpiToast(settings.dpiStages[settings.activeStage - 1]);
         showApplyDialog(false, QStringLiteral("Success"),
                         QStringLiteral("Settings applied to %1.").arg(devicePath));
@@ -1474,7 +1643,7 @@ void MainWindow::populateDevices(bool allDevices, const QString &preferredPath)
     if (wanted.isEmpty())
         wanted = m_currentDevicePath;
 
-    m_devices = hardware::enumerateInputDevices(allDevices);
+    m_devices = discoverDevices(allDevices);
 
     const QSignalBlocker blocker(m_deviceCombo);
     m_deviceCombo->clear();
@@ -1590,7 +1759,7 @@ void MainWindow::onRefreshDevicesClicked()
 
 void MainWindow::onApplyProfileClicked()
 {
-    if (m_applyWatcher)
+    if (m_applyWatcher || m_readWatcher)
         return;
 
     const core::BuiltInProfile *profile =
@@ -1614,6 +1783,9 @@ void MainWindow::onApplyProfileClicked()
 
 void MainWindow::onSettingsOkClicked()
 {
+    if (m_readWatcher || m_applyWatcher)
+        return;
+
     const QString chosen = selectedDevicePath();
     const QString previousPath = m_currentDevicePath;
 
@@ -1643,6 +1815,9 @@ void MainWindow::onSettingsOkClicked()
 
 void MainWindow::onSettingsCancelClicked()
 {
+    if (m_readWatcher || m_applyWatcher)
+        return;
+
     // Discard everything edited on the Settings page and restore the last
     // confirmed hardware state in the editor.
     refreshSettingsPageFromStorage();
@@ -1689,7 +1864,10 @@ void MainWindow::startBatteryRead(const QString &devicePath, bool quiet)
     m_batteryWatcher = new QFutureWatcher<hardware::protocol::BatteryReading>(this);
     connect(m_batteryWatcher, &QFutureWatcher<hardware::protocol::BatteryReading>::finished,
             this, &MainWindow::onBatteryReady);
-    m_batteryWatcher->setFuture(QtConcurrent::run([devicePath]() {
+    const BatteryImplementation implementation = m_batteryImplementation;
+    m_batteryWatcher->setFuture(QtConcurrent::run([implementation, devicePath]() {
+        if (implementation)
+            return implementation(devicePath);
         return hardware::readBattery(devicePath);
     }));
 }

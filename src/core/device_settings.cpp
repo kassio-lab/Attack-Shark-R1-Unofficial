@@ -31,8 +31,18 @@ DeviceSettings sanitized(DeviceSettings settings)
         ++settings.keyResponseMs;
     settings.sleepMinutes = clampInt(settings.sleepMinutes, kMinSleepMinutes,
                                      kMaxSleepMinutes);
+    if (settings.preservedSleepHalfMinutes != -1
+        && (settings.preservedSleepHalfMinutes < 1
+            || settings.preservedSleepHalfMinutes > kMaxSleepMinutes * 2)) {
+        settings.preservedSleepHalfMinutes = -1;
+    }
     settings.deepSleepMinutes = clampInt(settings.deepSleepMinutes, kMinDeepSleepMinutes,
                                          kMaxDeepSleepMinutes);
+    if (settings.preservedColorModeNibble != -1
+        && (settings.preservedColorModeNibble < 0
+            || settings.preservedColorModeNibble > 6)) {
+        settings.preservedColorModeNibble = -1;
+    }
     settings.activeStage = clampInt(settings.activeStage, kMinDpiStage, kMaxDpiStage);
     for (int &dpi : settings.dpiStages)
         dpi = snapDpiToSupportedGrid(dpi);
@@ -47,6 +57,16 @@ bool isProtocolValid(const DeviceSettings &settings)
     }
     if (settings.colorMode < kMinColorMode || settings.colorMode > kMaxColorMode)
         return false;
+    if (settings.preservedColorModeNibble != -1
+        && (settings.preservedColorModeNibble < 0
+            || settings.preservedColorModeNibble > 6)) {
+        return false;
+    }
+    if (settings.preservedSleepHalfMinutes != -1
+        && (settings.preservedSleepHalfMinutes < 1
+            || settings.preservedSleepHalfMinutes > kMaxSleepMinutes * 2)) {
+        return false;
+    }
     if (settings.sleepMinutes < kMinSleepMinutes || settings.sleepMinutes > kMaxSleepMinutes)
         return false;
     if (settings.deepSleepMinutes < kMinDeepSleepMinutes

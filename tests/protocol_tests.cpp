@@ -25,6 +25,33 @@ int checksum(const std::vector<uint8_t> &report, int first, int last)
     return sum & 0xffff;
 }
 
+void updateConfigChecksum(std::vector<uint8_t> &report)
+{
+    const int sum = checksum(report, 3, 10);
+    report[11] = static_cast<uint8_t>((sum >> 8) & 0xff);
+    report[12] = static_cast<uint8_t>(sum & 0xff);
+}
+
+void updateDpiChecksum(std::vector<uint8_t> &report)
+{
+    const int sum = checksum(report, 3, 49);
+    report[50] = static_cast<uint8_t>((sum >> 8) & 0xff);
+    report[51] = static_cast<uint8_t>(sum & 0xff);
+}
+
+std::vector<uint8_t> rawConfigReport(int colorModeNibble, int sleepHalfMinutes,
+                                     int deepSleepMinutes, int keyResponseMs,
+                                     bool wired)
+{
+    using namespace r1::hardware::protocol;
+    auto report = buildConfigReport(0, 1, deepSleepMinutes, keyResponseMs, wired);
+    report[3] = static_cast<uint8_t>((colorModeNibble & 0x0F) << 4);
+    report[8] = colorModeNibble == 0 ? 0x00 : 0xFF;
+    report[9] = static_cast<uint8_t>(sleepHalfMinutes);
+    updateConfigChecksum(report);
+    return report;
+}
+
 void testPollingReports()
 {
     const std::vector<std::vector<uint8_t>> expected = {
@@ -78,8 +105,74 @@ void testConfigReport()
 
     checkReport(0, 12, 37, 12, true);
     checkReport(1, 1, 5, 4, false);
-    checkReport(2, 30, 40, 50, true);
-    checkReport(3, 5, 15, 8, false);
+    checkReport(2, 30, 41, 50, true);
+    checkReport(3, 5, 60, 8, false);
+}
+
+void testPreservedRawConfigValues()
+{
+    using namespace r1::hardware::protocol;
+
+    r1::core::DeviceSettings preserved;
+    preserved.colorMode = 0;
+    preserved.preservedColorModeNibble = 0x01; // Static, no UI entry
+    preserved.sleepMinutes = 1;
+    preserved.preservedSleepHalfMinutes = 3; // 1.5 min, odd half-minute
+    preserved.deepSleepMinutes = 55;
+    preserved.keyResponseMs = 8;
+
+    CHECK(effectiveColorModeNibble(preserved) == 0x01);
+    CHECK(effectiveSleepHalfMinutes(preserved) == 3);
+    const auto report = buildConfigReport(preserved, false);
+    CHECK(report.size() == 15u);
+    CHECK(report[3] == 0x10);
+    CHECK(report[8] == 0xFF);
+    CHECK(report[9] == 0x03);
+    CHECK(report[4] == static_cast<uint8_t>((55 & 0xF0) | 1));
+    CHECK(report[5] == static_cast<uint8_t>(((55 & 0x0F) << 4) | 8));
+
+    const auto decoded = decodeConfigReport(report.data(), static_cast<int>(report.size()));
+    CHECK(decoded.has_value());
+    if (decoded) {
+        CHECK(decoded->colorModeNibble == 0x01);
+        CHECK(decoded->colorMode == -1);
+        CHECK(decoded->sleepHalfMinutes == 3);
+        CHECK(decoded->deepSleepMinutes == 55);
+        CHECK(decoded->keyResponseMs == 8);
+    }
+
+    // Changing another setting (polling/DPI) must not disturb the preserved raw
+    // lighting nibble or odd sleep value.
+    r1::core::DeviceSettings other = preserved;
+    other.pollingRate = 3;
+    other.dpiStages = {1000, 2000, 3000, 4000, 5000, 6000};
+    CHECK(buildConfigReport(other, false) == report);
+
+    // Explicitly selecting a representable lighting mode and a whole-minute
+    // sleep value drops the preserved overrides.
+    r1::core::DeviceSettings explicitChoice = preserved;
+    explicitChoice.preservedColorModeNibble = -1;
+    explicitChoice.colorMode = 2; // Neon
+    explicitChoice.preservedSleepHalfMinutes = -1;
+    explicitChoice.sleepMinutes = 7;
+    const auto explicitReport = buildConfigReport(explicitChoice, true);
+    CHECK(explicitReport[3] == 0x30);
+    CHECK(explicitReport[8] == 0xFF);
+    CHECK(explicitReport[9] == 14);
+    CHECK(explicitReport[9] == static_cast<uint8_t>(7 * 2));
+
+    // Firmware-only modes StaticDpi (5) and BreathingDpi (6) round-trip too.
+    for (int nibble : {0x01, 0x05, 0x06}) {
+        const auto raw = rawConfigReport(nibble, 5, 60, 10, false);
+        const auto state = decodeConfigReport(raw.data(), static_cast<int>(raw.size()));
+        CHECK(state.has_value());
+        if (state) {
+            CHECK(state->colorMode == -1);
+            CHECK(state->colorModeNibble == nibble);
+            CHECK(state->sleepHalfMinutes == 5);
+            CHECK(state->deepSleepMinutes == 60);
+        }
+    }
 }
 
 void testDpiCodec()
@@ -358,6 +451,19 @@ void testReadbackDecoders()
     const uint8_t badPolling[] = {0x06, 0x09, 0x01, 0x7F, 0x80};
     CHECK(!decodePollingReport(badPolling, 5).has_value());
     CHECK(!decodePollingReport(nullptr, 0).has_value());
+    // Report 0x06 is 9 bytes and the trailing four bytes are fixed zero in
+    // every hardware read-back; anything shorter or with non-zero tail bytes is
+    // malformed.
+    auto goodPolling = buildPollingReport(0);
+    CHECK(!decodePollingReport(goodPolling.data(), 8).has_value());
+    for (int i = 5; i < 9; ++i) {
+        auto badTail = goodPolling;
+        badTail[static_cast<size_t>(i)] = 0x01;
+        CHECK(!decodePollingReport(badTail.data(), static_cast<int>(badTail.size()))
+                   .has_value());
+    }
+    CHECK(!decodePollingReport(goodPolling.data(), static_cast<int>(goodPolling.size() - 1))
+               .has_value());
 
     auto config = buildConfigReport(2, 7, 12, 16, false);
     const auto decodedConfig =
@@ -417,13 +523,36 @@ void testReadbackDecoders()
     // Modes above the firmware's supported 0..6 range are still rejected.
     auto badMode = config;
     badMode[3] = 0x70;
-    int sum7 = 0;
-    for (int i = 3; i <= 10; ++i)
-        sum7 += badMode[static_cast<size_t>(i)];
-    badMode[11] = static_cast<uint8_t>((sum7 >> 8) & 0xff);
-    badMode[12] = static_cast<uint8_t>(sum7 & 0xff);
+    updateConfigChecksum(badMode);
     CHECK(!decodeConfigReport(badMode.data(), static_cast<int>(badMode.size())).has_value());
     CHECK(!decodeConfigReport(config.data(), 12).has_value());
+
+    // Deep sleep is stored as 1..60 and must be decoded faithfully; values
+    // outside that range (0 and 61/255) are rejected rather than clamped.
+    for (int deep : {1, 41, 60}) {
+        const auto raw = rawConfigReport(0x00, 2, deep, 8, false);
+        const auto state = decodeConfigReport(raw.data(), static_cast<int>(raw.size()));
+        CHECK(state.has_value());
+        if (state)
+            CHECK(state->deepSleepMinutes == deep);
+    }
+    for (int deep : {0, 61, 255}) {
+        const auto raw = rawConfigReport(0x00, 2, deep, 8, false);
+        CHECK(!decodeConfigReport(raw.data(), static_cast<int>(raw.size())).has_value());
+    }
+    // Sleep is stored in half-minutes, 1..60; odd values are valid firmware
+    // values and must not be rejected or silently rounded.
+    for (int halfMinutes : {1, 3, 7, 41, 59, 60}) {
+        const auto raw = rawConfigReport(0x00, halfMinutes, 5, 8, false);
+        const auto state = decodeConfigReport(raw.data(), static_cast<int>(raw.size()));
+        CHECK(state.has_value());
+        if (state)
+            CHECK(state->sleepHalfMinutes == halfMinutes);
+    }
+    for (int halfMinutes : {0, 61, 255}) {
+        const auto raw = rawConfigReport(0x00, halfMinutes, 5, 8, false);
+        CHECK(!decodeConfigReport(raw.data(), static_cast<int>(raw.size())).has_value());
+    }
 
     r1::core::DeviceSettings settings;
     auto dpiReport = buildDpiReport(settings, false);
@@ -488,6 +617,111 @@ void testReadbackDecoders()
     CHECK(!decodeDpiReport(dpiReport.data(), 51).has_value());
 }
 
+void testActiveStageValidation()
+{
+    using namespace r1::hardware::protocol;
+
+    r1::core::DeviceSettings settings;
+    for (int stage = r1::core::kMinDpiStage; stage <= r1::core::kMaxDpiStage; ++stage) {
+        settings.activeStage = stage;
+        auto report = buildDpiReport(settings, false);
+        const auto decoded = decodeDpiReport(report.data(), static_cast<int>(report.size()));
+        CHECK(decoded.has_value());
+        if (decoded)
+            CHECK(decoded->activeStage == stage);
+    }
+
+    // 0, 7 and 255 are not valid active stages; the decoder must reject the
+    // whole report instead of returning a partial snapshot with a bad stage.
+    auto baseReport = buildDpiReport(r1::core::DeviceSettings{}, false);
+    for (int badStage : {0, 7, 255}) {
+        auto report = baseReport;
+        report[24] = static_cast<uint8_t>(badStage);
+        updateDpiChecksum(report);
+        CHECK(!decodeDpiReport(report.data(), static_cast<int>(report.size())).has_value());
+    }
+}
+
+void testSnapshotDecoding()
+{
+    using namespace r1::hardware;
+    using namespace r1::hardware::protocol;
+
+    auto polling = buildPollingReport(2);
+    auto config = buildConfigReport(2, 7, 45, 16, false);
+    auto dpi = buildDpiReport(r1::core::DeviceSettings{}, false);
+
+    const auto snapshot = decodeDeviceSnapshot(polling, config, dpi);
+    CHECK(snapshot.has_value());
+    if (snapshot) {
+        CHECK(snapshot->colorModeRepresentable);
+        CHECK(snapshot->settings.pollingRate == 2);
+        CHECK(snapshot->settings.colorMode == 2);
+        CHECK(snapshot->settings.preservedColorModeNibble == -1);
+        CHECK(snapshot->settings.sleepMinutes == 7);
+        CHECK(snapshot->settings.preservedSleepHalfMinutes == -1);
+        CHECK(snapshot->settings.deepSleepMinutes == 45);
+        CHECK(snapshot->settings.keyResponseMs == 16);
+        CHECK(snapshot->settings.activeStage == 2);
+    }
+
+    // Invalid activeStage (0, 7, 255) rejects the entire snapshot: no partial
+    // result and no fallback to stage 2.
+    for (int badStage : {0, 7, 255}) {
+        auto badDpi = buildDpiReport(r1::core::DeviceSettings{}, false);
+        // Build the DPI report first so its checksum is valid, then corrupt
+        // only byte 24 and recompute the checksum.
+        badDpi[24] = static_cast<uint8_t>(badStage);
+        updateDpiChecksum(badDpi);
+        CHECK(!decodeDpiReport(badDpi.data(), static_cast<int>(badDpi.size()))
+                   .has_value());
+        CHECK(!decodeDeviceSnapshot(polling, config, badDpi).has_value());
+    }
+
+    // Malformed polling tail also rejects the whole snapshot.
+    auto badPolling = polling;
+    badPolling[8] = 0x01;
+    CHECK(!decodeDeviceSnapshot(badPolling, config, dpi).has_value());
+
+    // Malformed config (out-of-range sleep/deep sleep) rejects it too.
+    CHECK(!decodeDeviceSnapshot(polling, rawConfigReport(0x00, 0, 5, 8, false), dpi)
+               .has_value());
+    CHECK(!decodeDeviceSnapshot(polling, rawConfigReport(0x00, 2, 61, 8, false), dpi)
+               .has_value());
+
+    // Unrepresentable lighting mode + odd sleep are preserved, not flattened.
+    auto staticConfig = rawConfigReport(0x01, 59, 60, 10, false);
+    const auto preserved = decodeDeviceSnapshot(polling, staticConfig, dpi);
+    CHECK(preserved.has_value());
+    if (preserved) {
+        CHECK(!preserved->colorModeRepresentable);
+        CHECK(preserved->storedColorModeNibble == 0x01);
+        CHECK(preserved->settings.colorMode == 0);
+        CHECK(preserved->settings.preservedColorModeNibble == 0x01);
+        CHECK(preserved->settings.sleepMinutes == 29);
+        CHECK(preserved->settings.preservedSleepHalfMinutes == 59);
+        CHECK(preserved->settings.deepSleepMinutes == 60);
+        const auto applied = buildConfigReport(preserved->settings, false);
+        CHECK(applied[3] == 0x10);
+        CHECK(applied[8] == 0xFF);
+        CHECK(applied[9] == 59);
+    }
+
+    // StaticDpi and BreathingDpi are also unrepresentable in the UI.
+    for (int nibble : {0x05, 0x06}) {
+        const auto raw = decodeDeviceSnapshot(
+            polling, rawConfigReport(nibble, 41, 41, 8, false), dpi);
+        CHECK(raw.has_value());
+        if (raw) {
+            CHECK(!raw->colorModeRepresentable);
+            CHECK(raw->storedColorModeNibble == nibble);
+            CHECK(raw->settings.preservedColorModeNibble == nibble);
+            CHECK(raw->settings.preservedSleepHalfMinutes == 41);
+            CHECK(raw->settings.deepSleepMinutes == 41);
+        }
+    }
+}
+
 void testBatteryFrames()
 {
     using r1::hardware::protocol::decodeBatteryFrame;
@@ -548,6 +782,12 @@ void testControllerErrorPaths()
     CHECK(r1::hardware::applySettings(QStringLiteral("/nonexistent/r1"), valid)
           == r1::hardware::ApplyResult::DeviceResolutionFailed);
     CHECK(!r1::hardware::readBattery(QStringLiteral("/nonexistent/r1")).available);
+
+    const r1::hardware::ReadResult read =
+        r1::hardware::readSettings(QStringLiteral("/nonexistent/r1"));
+    CHECK(!read.ok());
+    CHECK(!read.snapshot.has_value());
+    CHECK(read.status == r1::hardware::ReadStatus::DeviceResolutionFailed);
 }
 
 // Every apply result must have a human-readable description, because both the
@@ -568,6 +808,7 @@ void testApplyResultDescriptions()
         ApplyResult::VerificationFailed,
         ApplyResult::RolledBack,
         ApplyResult::RollbackFailed,
+        ApplyResult::UnsupportedDevice,
     };
     for (ApplyResult result : results) {
         const QString text = r1::hardware::describeApplyResult(result);
@@ -598,6 +839,7 @@ int main()
 {
     testPollingReports();
     testConfigReport();
+    testPreservedRawConfigValues();
     testDpiCodec();
     testDpiGridSnapping();
     testDpiReport();
@@ -605,6 +847,8 @@ int main()
     testWriteAckDecoding();
     testQueryHandshake();
     testReadbackDecoders();
+    testActiveStageValidation();
+    testSnapshotDecoding();
     testBatteryFrames();
     testControllerErrorPaths();
     testApplyResultDescriptions();

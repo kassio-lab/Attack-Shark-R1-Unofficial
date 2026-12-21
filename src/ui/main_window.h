@@ -41,7 +41,36 @@ class MainWindow : public QMainWindow
     Q_OBJECT
 
 public:
+    // Test seam: replaces the hardware read used by "Read from mouse" with a
+    // caller-supplied function returning a status + optional snapshot.
+    using ReadImplementation =
+        std::function<hardware::ReadResult(const QString &)>;
+    using BatteryImplementation =
+        std::function<hardware::protocol::BatteryReading(const QString &)>;
+    using DiscoveryImplementation =
+        std::function<QList<hardware::InputDeviceInfo>(bool)>;
+    using PreferredDeviceImplementation = std::function<QString()>;
+    using LocationResolverImplementation =
+        std::function<std::optional<hardware::UsbLocation>(const QString &)>;
+    using ApplyImplementation =
+        std::function<hardware::ApplyResult(const QString &, const core::DeviceSettings &)>;
+
+    // All hardware entry points MainWindow can use. Empty functions mean the
+    // real libudev/libusb backend. Tests pass synthetic implementations for
+    // every field before construction, so no UI path can discover or open a
+    // physical device; the default CTest environment also locks the hardware
+    // gate in hardware/test_isolation.h.
+    struct HardwareBackend {
+        ApplyImplementation apply;
+        ReadImplementation read;
+        BatteryImplementation battery;
+        DiscoveryImplementation enumerateDevices;
+        PreferredDeviceImplementation preferredDevice;
+        LocationResolverImplementation resolveLocation;
+    };
+
     explicit MainWindow(QWidget *parent = nullptr);
+    explicit MainWindow(const HardwareBackend &backend, QWidget *parent = nullptr);
     ~MainWindow() override;
 
     void setCurrentPage(int index);
@@ -51,8 +80,6 @@ public:
     // function, so the persistence rules (store only after ApplyResult::Ok,
     // never on failure/rollback) can be exercised without a mouse. Passing an
     // empty function restores the real implementation. Never used by the app.
-    using ApplyImplementation =
-        std::function<hardware::ApplyResult(const QString &, const core::DeviceSettings &)>;
     void setApplyImplementationForTests(ApplyImplementation implementation);
 
     // Test seam: runs a full Apply cycle (start, run, finish) synchronously and
@@ -63,8 +90,6 @@ public:
 
     // Test seam: replaces the 0xA0 read used by "Read from mouse" so the UI
     // flow (fill editors, persist, async guard) runs without hardware.
-    using ReadImplementation =
-        std::function<std::optional<hardware::DeviceSnapshot>(const QString &)>;
     void setReadImplementationForTests(ReadImplementation implementation);
     // Runs one full read cycle synchronously; true when a snapshot was applied.
     bool runReadForTests(const QString &devicePath);
@@ -78,6 +103,7 @@ public:
         return m_lastSnapshotColorRepresentable;
     }
     int lastSnapshotColorNibbleForTests() const { return m_lastSnapshotColorNibble; }
+    hardware::ReadStatus lastReadStatusForTests() const { return m_lastReadStatus; }
 
     // Test helpers exposing observable state without reaching into widgets.
     core::DeviceSettings appliedSettingsForTests() const { return m_appliedSettings; }
@@ -141,6 +167,11 @@ private:
     void savePreferences();
     core::DeviceSettings collectSettings() const;
     void applySettingsToUi(const core::DeviceSettings &settings);
+    void setEditingEnabled(bool enabled);
+    QList<hardware::InputDeviceInfo> discoverDevices(bool allDevices) const;
+    QString preferredDevice() const;
+    std::optional<hardware::UsbLocation> resolveDeviceLocation(
+        const QString &devicePath) const;
     void startApply(const QString &devicePath, const core::DeviceSettings &settings,
                     const QString &profileName = QString());
     void setApplyControlsEnabled(bool enabled);
@@ -214,11 +245,18 @@ private:
     core::DeviceSettings m_appliedSettings;
     ApplyImplementation m_applyImplementation;
     ReadImplementation m_readImplementation;
-    QFutureWatcher<std::optional<hardware::DeviceSnapshot>> *m_readWatcher = nullptr;
+    BatteryImplementation m_batteryImplementation;
+    DiscoveryImplementation m_enumerateDevicesImplementation;
+    PreferredDeviceImplementation m_preferredDeviceImplementation;
+    LocationResolverImplementation m_locationResolverImplementation;
+    QFutureWatcher<hardware::ReadResult> *m_readWatcher = nullptr;
     QString m_readDevicePath;
     core::DeviceSettings m_lastSnapshotSettings;
     bool m_lastSnapshotColorRepresentable = true;
     int m_lastSnapshotColorNibble = 0;
+    hardware::ReadStatus m_lastReadStatus = hardware::ReadStatus::Ok;
+    int m_preservedColorModeNibble = -1;
+    int m_preservedSleepHalfMinutes = -1;
     QString m_lastReadDialogTitle;
     QString m_lastReadDialogText;
     QFutureWatcher<hardware::protocol::BatteryReading> *m_batteryWatcher = nullptr;

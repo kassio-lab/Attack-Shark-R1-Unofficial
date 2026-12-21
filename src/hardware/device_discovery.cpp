@@ -1,6 +1,7 @@
 #include "hardware/device_discovery.h"
 
 #include "hardware/protocol.h"
+#include "hardware/test_isolation.h"
 
 #include <libudev.h>
 
@@ -151,6 +152,9 @@ bool isAuthorizedDevice(const InputDeviceInfo &device)
 
 QList<InputDeviceInfo> enumerateInputDevices(bool allDevices, InputNodeKind nodeKind)
 {
+    if (hardwareDisabledForTests())
+        return {};
+
     const auto collect = [allDevices](const QList<RawInputDevice> &rawDevices) {
         QList<InputDeviceInfo> devices;
         devices.reserve(rawDevices.size());
@@ -197,6 +201,9 @@ QString preferredFrom(const QList<RawInputDevice> &rawDevices)
 
 QString findPreferredAttackSharkDevice(InputNodeKind nodeKind)
 {
+    if (hardwareDisabledForTests())
+        return {};
+
     QString preferred = preferredFrom(scanInputSubsystem(true, false, nodeKind));
     if (preferred.isEmpty() && nodeKind != InputNodeKind::IncludeEventNodes)
         preferred = preferredFrom(scanInputSubsystem(true, false,
@@ -206,6 +213,9 @@ QString findPreferredAttackSharkDevice(InputNodeKind nodeKind)
 
 std::optional<UsbLocation> resolveUsbLocation(const QString &devnode)
 {
+    if (hardwareDisabledForTests())
+        return std::nullopt;
+
     struct stat nodeInfo {};
     if (stat(devnode.toLocal8Bit().constData(), &nodeInfo) != 0)
         return std::nullopt;

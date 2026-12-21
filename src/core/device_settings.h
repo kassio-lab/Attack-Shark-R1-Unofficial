@@ -11,9 +11,19 @@ struct DeviceSettings {
     int keyResponseMs = 4;        // 4..50, even
     bool angleSnap = true;
     bool rippleControl = true;
-    int sleepMinutes = 1;         // 1..30
-    int deepSleepMinutes = 5;     // 1..40 (UI range)
+    int sleepMinutes = 1;         // 1..30 (whole minutes shown by the UI)
+    // Raw firmware sleep value in half-minutes when the stored value has no
+    // whole-minute UI entry (an odd value). -1 means "not preserving a raw
+    // value"; otherwise 1..60 and it is sent verbatim until the user edits
+    // the sleep control.
+    int preservedSleepHalfMinutes = -1;
+    int deepSleepMinutes = 5;     // 1..60
     int colorMode = 0;            // 0 = Disabled, 1 = Breathing, 2 = Neon, 3 = Color Breathing
+    // Raw firmware lighting nibble (0..6) when the stored mode has no entry in
+    // this UI (Static, StaticDpi, BreathingDpi). -1 means the UI colorMode is
+    // authoritative; otherwise the nibble is preserved and written unchanged
+    // until the user explicitly selects a representable mode.
+    int preservedColorModeNibble = -1;
     std::array<int, kDpiStageCount> dpiStages{800, 1200, 2400, 3200, 5000, 22000};
     int activeStage = 2;          // 1..6
 };
@@ -23,7 +33,9 @@ constexpr int kMaxKeyResponseMs = 50;
 constexpr int kMinSleepMinutes = 1;
 constexpr int kMaxSleepMinutes = 30;
 constexpr int kMinDeepSleepMinutes = 1;
-constexpr int kMaxDeepSleepMinutes = 40;
+// The firmware stores deep sleep up to 60 minutes; the UI exposes the same
+// full range so a read value is never clamped to a different value.
+constexpr int kMaxDeepSleepMinutes = 60;
 constexpr int kMaxProtocolDeepSleepMinutes = 60;
 constexpr int kMinDpi = 50;
 constexpr int kMaxDpi = 22000;
@@ -52,9 +64,9 @@ DeviceSettings sanitized(DeviceSettings settings);
 // is always in [kMinDpi, kMaxDpi].
 int snapDpiToSupportedGrid(int dpi);
 
-// Validate values before encoding a hardware report. This accepts the full
-// deep-sleep range understood by the protocol (1..60), matching the previous
-// behavior of the controller API, while UI/CLI inputs remain sanitized to 1..40.
+// Validate values before encoding a hardware report. The UI and CLI accept the
+// full deep-sleep range understood by the protocol (1..60), so a read-back value
+// is never clamped to a different value before it is saved or applied.
 bool isProtocolValid(const DeviceSettings &settings);
 
 } // namespace r1::core

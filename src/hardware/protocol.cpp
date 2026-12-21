@@ -68,20 +68,22 @@ uint8_t colorModeNibble(int colorMode)
     return kColorModeNibbles[static_cast<size_t>(mode)];
 }
 
-std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
-                                       int deepSleepMinutes, int keyResponseMs,
-                                       bool wired)
+namespace {
+
+std::vector<uint8_t> buildConfigReportRaw(int colorModeNibbleValue,
+                                          int sleepHalfMinutes,
+                                          int deepSleepMinutes, int keyResponseMs,
+                                          bool wired)
 {
-    const int mode = std::clamp(colorMode, 0, 3);
     std::vector<uint8_t> report(wired ? 13 : 15, 0x00);
     report[0] = 0x05;
     report[1] = wired ? 0x0D : 0x0F;
     report[2] = 0x01;
-    report[3] = static_cast<uint8_t>(colorModeNibble(mode) << 4);
+    report[3] = static_cast<uint8_t>((colorModeNibbleValue & 0x0F) << 4);
     report[4] = static_cast<uint8_t>((deepSleepMinutes & 0xF0) | 1);
     report[5] = static_cast<uint8_t>(((deepSleepMinutes & 0x0F) << 4) | 8);
-    report[8] = mode == 0 ? 0x00 : 0xFF;
-    report[9] = static_cast<uint8_t>(sleepMinutes * 2);
+    report[8] = colorModeNibbleValue == 0 ? 0x00 : 0xFF;
+    report[9] = static_cast<uint8_t>(sleepHalfMinutes);
     report[10] = static_cast<uint8_t>(keyResponseMs / 2);
 
     int sum = 0;
@@ -91,6 +93,40 @@ std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
     report[11] = static_cast<uint8_t>((checksum >> 8) & 0xff);
     report[12] = static_cast<uint8_t>(checksum & 0xff);
     return report;
+}
+
+} // namespace
+
+std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
+                                       int deepSleepMinutes, int keyResponseMs,
+                                       bool wired)
+{
+    const int mode = std::clamp(colorMode, 0, 3);
+    return buildConfigReportRaw(colorModeNibble(mode), sleepMinutes * 2,
+                                deepSleepMinutes, keyResponseMs, wired);
+}
+
+int effectiveColorModeNibble(const core::DeviceSettings &settings)
+{
+    if (settings.preservedColorModeNibble >= 0)
+        return settings.preservedColorModeNibble;
+    return colorModeNibble(settings.colorMode);
+}
+
+int effectiveSleepHalfMinutes(const core::DeviceSettings &settings)
+{
+    if (settings.preservedSleepHalfMinutes > 0)
+        return settings.preservedSleepHalfMinutes;
+    return settings.sleepMinutes * 2;
+}
+
+std::vector<uint8_t> buildConfigReport(const core::DeviceSettings &settings,
+                                       bool wired)
+{
+    return buildConfigReportRaw(effectiveColorModeNibble(settings),
+                                effectiveSleepHalfMinutes(settings),
+                                settings.deepSleepMinutes,
+                                settings.keyResponseMs, wired);
 }
 
 uint8_t encodeDpi(int dpi)
@@ -218,9 +254,15 @@ std::vector<uint8_t> buildSyncPreambleReport(bool wired)
 
 std::optional<int> decodePollingReport(const uint8_t *bytes, int length)
 {
-    if (!bytes || length < 5 || bytes[0] != 0x06 || bytes[1] != 0x09
+    // Report 0x06 is 9 bytes; the trailing four bytes are fixed zero in every
+    // hardware read-back (06 09 01 <pattern> <complement> 00 00 00 00).
+    if (!bytes || length < 9 || bytes[0] != 0x06 || bytes[1] != 0x09
         || bytes[2] != 0x01) {
         return std::nullopt;
+    }
+    for (int i = 5; i < 9; ++i) {
+        if (bytes[i] != 0x00)
+            return std::nullopt;
     }
 
     int index = -1;
@@ -313,6 +355,8 @@ std::optional<DpiReportState> decodeDpiReport(const uint8_t *bytes, int length)
         state.stageOver12k[static_cast<size_t>(i)] =
             (state.over12kMask & (1u << i)) != 0;
     }
+    if (bytes[24] < core::kMinDpiStage || bytes[24] > core::kMaxDpiStage)
+        return std::nullopt;
     state.activeStage = bytes[24];
     return state;
 }

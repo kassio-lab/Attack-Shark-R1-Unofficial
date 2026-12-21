@@ -40,7 +40,7 @@ The current codebase is an independent implementation organized around dedicated
 - **Read from mouse** reads the current polling, DPI, power and lighting settings back from the device (Report `0xA0`, read-only) and fills the editor with them.
 
 ### Power and lighting
-- Sleep timer (1–30 minutes) and deep sleep timer (1–40 minutes).
+- Sleep timer (1–30 minutes) and deep sleep timer (1–60 minutes).
 - Lighting-mode selector: Disabled, Breathing, Neon and Color Breathing.
 
 > **Lighting is stored, not visible on every unit.** The firmware accepts and

@@ -40,7 +40,7 @@ void testSanitization()
     CHECK(clean.colorMode == 3);
     CHECK(clean.keyResponseMs == 6);
     CHECK(clean.sleepMinutes == 1);
-    CHECK(clean.deepSleepMinutes == 40);
+    CHECK(clean.deepSleepMinutes == 60);
     CHECK(clean.activeStage == 1);
     CHECK(clean.dpiStages[0] == 50);
     CHECK(clean.dpiStages[1] == 50);
@@ -66,6 +66,25 @@ void testSanitization()
     CHECK(r1::core::sanitized(settings).keyResponseMs == 50);
     settings.keyResponseMs = 51;
     CHECK(r1::core::sanitized(settings).keyResponseMs == 50);
+
+    // Preserved raw values stay in their valid ranges and boundary deep sleep
+    // values up to 60 are not clamped down to 40.
+    r1::core::DeviceSettings raw;
+    raw.deepSleepMinutes = 60;
+    raw.preservedSleepHalfMinutes = 59;
+    raw.preservedColorModeNibble = 5;
+    const r1::core::DeviceSettings keptRaw = r1::core::sanitized(raw);
+    CHECK(keptRaw.deepSleepMinutes == 60);
+    CHECK(keptRaw.preservedSleepHalfMinutes == 59);
+    CHECK(keptRaw.preservedColorModeNibble == 5);
+
+    raw.deepSleepMinutes = 41;
+    CHECK(r1::core::sanitized(raw).deepSleepMinutes == 41);
+    raw.preservedSleepHalfMinutes = 61;
+    raw.preservedColorModeNibble = 7;
+    const r1::core::DeviceSettings cleanedRaw = r1::core::sanitized(raw);
+    CHECK(cleanedRaw.preservedSleepHalfMinutes == -1);
+    CHECK(cleanedRaw.preservedColorModeNibble == -1);
 }
 
 void testProtocolValidation()
@@ -76,6 +95,16 @@ void testProtocolValidation()
     settings.deepSleepMinutes = 60;
     CHECK(r1::core::isProtocolValid(settings));
     settings.deepSleepMinutes = 61;
+    CHECK(!r1::core::isProtocolValid(settings));
+
+    settings = r1::core::DeviceSettings{};
+    settings.preservedColorModeNibble = 1;
+    settings.preservedSleepHalfMinutes = 59;
+    CHECK(r1::core::isProtocolValid(settings));
+    settings.preservedColorModeNibble = 7;
+    CHECK(!r1::core::isProtocolValid(settings));
+    settings.preservedColorModeNibble = -1;
+    settings.preservedSleepHalfMinutes = 61;
     CHECK(!r1::core::isProtocolValid(settings));
 
     settings = r1::core::DeviceSettings{};
@@ -123,6 +152,16 @@ void testProfiles()
     CHECK(applied.deepSleepMinutes == 30);
     CHECK(applied.activeStage == 4);
     CHECK(applied.dpiStages == base.dpiStages);
+
+    // A profile explicitly sets lighting and sleep timers, so it clears raw
+    // preserved values from a prior read.
+    base.preservedColorModeNibble = 5;
+    base.preservedSleepHalfMinutes = 7;
+    const r1::core::DeviceSettings replaced = r1::core::applyProfile(base, *performance);
+    CHECK(replaced.preservedColorModeNibble == -1);
+    CHECK(replaced.preservedSleepHalfMinutes == -1);
+    CHECK(replaced.colorMode == performance->colorMode);
+    CHECK(replaced.sleepMinutes == performance->sleepMinutes);
 }
 
 void testPersistence()
@@ -134,8 +173,10 @@ void testPersistence()
     settings.angleSnap = false;
     settings.rippleControl = false;
     settings.sleepMinutes = 7;
-    settings.deepSleepMinutes = 25;
-    settings.colorMode = 3;
+    settings.deepSleepMinutes = 55;
+    settings.colorMode = 0;
+    settings.preservedColorModeNibble = 1;
+    settings.preservedSleepHalfMinutes = 15;
     settings.dpiStages = {1000, 1400, 1800, 2600, 6400, 16000};
     settings.activeStage = 5;
     store.saveDeviceSettings(settings);
@@ -156,6 +197,8 @@ void testPersistence()
     CHECK(reloaded.sleepMinutes == settings.sleepMinutes);
     CHECK(reloaded.deepSleepMinutes == settings.deepSleepMinutes);
     CHECK(reloaded.colorMode == settings.colorMode);
+    CHECK(reloaded.preservedColorModeNibble == 1);
+    CHECK(reloaded.preservedSleepHalfMinutes == 15);
     CHECK(reloaded.dpiStages == settings.dpiStages);
     CHECK(reloaded.activeStage == settings.activeStage);
 

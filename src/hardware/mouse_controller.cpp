@@ -327,9 +327,8 @@ VerifyStatus verifyAppliedSettings(UsbSession &session, bool wired,
         protocol::decodeConfigReport(buffer.data(), static_cast<int>(buffer.size()));
     if (!config)
         return VerifyStatus::Mismatch;
-    if (config->colorModeNibble
-            != static_cast<int>(protocol::colorModeNibble(settings.colorMode))
-        || config->sleepHalfMinutes != settings.sleepMinutes * 2
+    if (config->colorModeNibble != protocol::effectiveColorModeNibble(settings)
+        || config->sleepHalfMinutes != protocol::effectiveSleepHalfMinutes(settings)
         || config->deepSleepMinutes != settings.deepSleepMinutes
         || config->keyResponseMs != settings.keyResponseMs) {
         return VerifyStatus::Mismatch;
@@ -436,9 +435,7 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
 
     const std::vector<uint8_t> sync = protocol::buildSyncPreambleReport(wired);
     const std::vector<uint8_t> dpi = protocol::buildDpiReport(settings, wired);
-    const std::vector<uint8_t> config = protocol::buildConfigReport(
-        settings.colorMode, settings.sleepMinutes,
-        settings.deepSleepMinutes, settings.keyResponseMs, wired);
+    const std::vector<uint8_t> config = protocol::buildConfigReport(settings, wired);
     const std::vector<uint8_t> polling = protocol::buildPollingReport(settings.pollingRate);
 
     // The profile-sync preamble is sent first, followed by the three setting
@@ -589,47 +586,25 @@ protocol::BatteryReading readBattery(const QString &devnode)
     return reading;
 }
 
-std::optional<DeviceSnapshot> readSettings(const QString &devnode)
+std::optional<DeviceSnapshot> decodeDeviceSnapshot(
+    const std::vector<uint8_t> &pollingReport,
+    const std::vector<uint8_t> &configReport,
+    const std::vector<uint8_t> &dpiReport)
 {
-    const std::optional<UsbLocation> location = resolveUsbLocation(devnode);
-    if (!location || !isAuthorizedDevice(*location))
-        return std::nullopt;
-
-    // A read is best-effort and must never queue behind another process: the
-    // UI retries on demand, just like the battery refresh.
-    if (pendingWriters().load() > 0)
-        return std::nullopt;
-
-    std::lock_guard<std::mutex> guard(deviceMutex());
-    DeviceLock crossProcessLock;
-    if (!crossProcessLock.acquire(*location, 0))
-        return std::nullopt;
-
-    UsbSession session;
-    if (session.open(*location, protocol::kControlInterface) != OpenStatus::Ok)
-        return std::nullopt;
-
-    const bool wired = protocol::isWiredProduct(location->productId);
-    std::vector<uint8_t> buffer;
-
-    if (!queryFeatureReport(session, wired, 0x06, 9, 1, buffer))
-        return std::nullopt;
-    const std::optional<int> polling =
-        protocol::decodePollingReport(buffer.data(), static_cast<int>(buffer.size()));
+    const std::optional<int> polling = protocol::decodePollingReport(
+        pollingReport.data(), static_cast<int>(pollingReport.size()));
     if (!polling)
         return std::nullopt;
 
-    if (!queryFeatureReport(session, wired, 0x05, wired ? 13 : 15, 1, buffer))
-        return std::nullopt;
     const std::optional<protocol::ConfigReportState> config =
-        protocol::decodeConfigReport(buffer.data(), static_cast<int>(buffer.size()));
+        protocol::decodeConfigReport(configReport.data(),
+                                     static_cast<int>(configReport.size()));
     if (!config)
         return std::nullopt;
 
-    if (!queryFeatureReport(session, wired, 0x04, wired ? 52 : 56, 1, buffer))
-        return std::nullopt;
     const std::optional<protocol::DpiReportState> dpi =
-        protocol::decodeDpiReport(buffer.data(), static_cast<int>(buffer.size()));
+        protocol::decodeDpiReport(dpiReport.data(),
+                                  static_cast<int>(dpiReport.size()));
     if (!dpi)
         return std::nullopt;
 
@@ -639,30 +614,33 @@ std::optional<DeviceSnapshot> readSettings(const QString &devnode)
     settings.pollingRate = *polling;
     settings.angleSnap = dpi->angleSnap;
     settings.rippleControl = dpi->rippleControl;
-    settings.activeStage = dpi->activeStage >= core::kMinDpiStage
-                                   && dpi->activeStage <= core::kMaxDpiStage
-                               ? dpi->activeStage
-                               : settings.activeStage;
+    // decodeDpiReport() only accepts 1..6, so no silent fallback is needed.
+    settings.activeStage = dpi->activeStage;
 
+    snapshot.storedColorModeNibble = config->colorModeNibble;
     if (config->colorMode < 0) {
-        snapshot.storedColorModeNibble = config->colorModeNibble;
         snapshot.colorModeRepresentable = false;
         settings.colorMode = 0;
+        settings.preservedColorModeNibble = config->colorModeNibble;
     } else {
-        snapshot.storedColorModeNibble = config->colorModeNibble;
         snapshot.colorModeRepresentable = true;
         settings.colorMode = config->colorMode;
+        settings.preservedColorModeNibble = -1;
     }
 
-    // Sleep time is stored in half-minute steps; values beyond the UI's 30
-    // minute ceiling are clamped into it (the protocol allows up to 60).
-    settings.sleepMinutes = std::clamp(config->sleepHalfMinutes / 2,
-                                       core::kMinSleepMinutes, core::kMaxSleepMinutes);
-    settings.deepSleepMinutes = std::clamp(config->deepSleepMinutes,
-                                           core::kMinDeepSleepMinutes,
-                                           core::kMaxDeepSleepMinutes);
-    settings.keyResponseMs = std::clamp(config->keyResponseMs, core::kMinKeyResponseMs,
-                                       core::kMaxKeyResponseMs);
+    if (config->sleepHalfMinutes % 2 != 0) {
+        settings.sleepMinutes = std::clamp(config->sleepHalfMinutes / 2,
+                                           core::kMinSleepMinutes,
+                                           core::kMaxSleepMinutes);
+        settings.preservedSleepHalfMinutes = config->sleepHalfMinutes;
+    } else {
+        settings.sleepMinutes = std::clamp(config->sleepHalfMinutes / 2,
+                                           core::kMinSleepMinutes,
+                                           core::kMaxSleepMinutes);
+        settings.preservedSleepHalfMinutes = -1;
+    }
+    settings.deepSleepMinutes = config->deepSleepMinutes;
+    settings.keyResponseMs = config->keyResponseMs;
 
     for (int i = 0; i < core::DeviceSettings::kDpiStageCount; ++i) {
         const int decoded = protocol::decodeDpi(
@@ -675,6 +653,72 @@ std::optional<DeviceSnapshot> readSettings(const QString &devnode)
     }
 
     return snapshot;
+}
+
+ReadResult readSettings(const QString &devnode)
+{
+    ReadResult result;
+
+    const std::optional<UsbLocation> location = resolveUsbLocation(devnode);
+    if (!location) {
+        result.status = ReadStatus::DeviceResolutionFailed;
+        return result;
+    }
+    if (!isAuthorizedDevice(*location)) {
+        result.status = ReadStatus::UnsupportedDevice;
+        return result;
+    }
+
+    // A read is best-effort and must never queue behind another process: the
+    // UI retries on demand, just like the battery refresh.
+    if (pendingWriters().load() > 0) {
+        result.status = ReadStatus::Busy;
+        return result;
+    }
+
+    std::lock_guard<std::mutex> guard(deviceMutex());
+    DeviceLock crossProcessLock;
+    if (!crossProcessLock.acquire(*location, 0)) {
+        result.status = ReadStatus::Busy;
+        return result;
+    }
+
+    UsbSession session;
+    if (session.open(*location, protocol::kControlInterface) != OpenStatus::Ok) {
+        result.status = ReadStatus::DeviceUnavailable;
+        return result;
+    }
+
+    const bool wired = protocol::isWiredProduct(location->productId);
+    std::vector<uint8_t> pollingReport;
+    std::vector<uint8_t> configReport;
+    std::vector<uint8_t> dpiReport;
+
+    if (!queryFeatureReport(session, wired, 0x06, 9, 1, pollingReport)) {
+        result.status = ReadStatus::TransferFailed;
+        return result;
+    }
+    if (!queryFeatureReport(session, wired, 0x05, wired ? 13 : 15, 1,
+                            configReport)) {
+        result.status = ReadStatus::TransferFailed;
+        return result;
+    }
+    if (!queryFeatureReport(session, wired, 0x04, wired ? 52 : 56, 1,
+                            dpiReport)) {
+        result.status = ReadStatus::TransferFailed;
+        return result;
+    }
+
+    std::optional<DeviceSnapshot> snapshot =
+        decodeDeviceSnapshot(pollingReport, configReport, dpiReport);
+    if (!snapshot) {
+        result.status = ReadStatus::InvalidResponse;
+        return result;
+    }
+
+    result.status = ReadStatus::Ok;
+    result.snapshot = std::move(snapshot);
+    return result;
 }
 
 QString describeApplyResult(ApplyResult result)

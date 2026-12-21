@@ -1,10 +1,21 @@
+# Every default test runs with the hardware gate closed: R1_TEST_DISABLE_HARDWARE
+# makes libudev discovery return nothing and refuses UsbSession::open() before
+# libusb_init/open/detach/claim. Tests also inject synthetic UI backends; the
+# variable is defence in depth so a forgotten injection can never reach a real
+# mouse. The opt-in hardware probe below is the only test without this gate.
 add_executable(r1_protocol_tests protocol_tests.cpp)
 target_link_libraries(r1_protocol_tests PRIVATE r1_hardware r1_core)
 add_test(NAME r1.protocol COMMAND r1_protocol_tests)
+set_tests_properties(r1.protocol PROPERTIES
+    ENVIRONMENT "R1_TEST_DISABLE_HARDWARE=1"
+)
 
 add_executable(r1_settings_tests settings_tests.cpp)
 target_link_libraries(r1_settings_tests PRIVATE r1_core)
 add_test(NAME r1.settings COMMAND r1_settings_tests)
+set_tests_properties(r1.settings PROPERTIES
+    ENVIRONMENT "R1_TEST_DISABLE_HARDWARE=1"
+)
 
 add_executable(r1_ui_tests
     ui_tests.cpp
@@ -13,17 +24,19 @@ add_executable(r1_ui_tests
 target_link_libraries(r1_ui_tests PRIVATE r1_ui)
 add_test(NAME r1.ui COMMAND r1_ui_tests)
 set_tests_properties(r1.ui PROPERTIES
-    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;R1_TEST_DISABLE_HARDWARE=1"
     TIMEOUT 60
 )
 
-# Pure authorization checks: no device is ever opened (the assertions are that
-# libusb_open() is never reached), so this runs in the default suite. On a
-# machine with no foreign USB input node the real-device half is skipped.
+# Authorization + CLI guard checks: no device is ever opened (the assertions are
+# that libusb_open() is never reached). Runs in the default suite under the
+# hardware gate; the optional real foreign-node half skips itself when the gate
+# or the machine has no such node.
 add_executable(r1_authorization_tests authorization_tests.cpp)
-target_link_libraries(r1_authorization_tests PRIVATE r1_hardware r1_core)
+target_link_libraries(r1_authorization_tests PRIVATE r1_cli_support r1_hardware r1_core)
 add_test(NAME r1.authorization COMMAND r1_authorization_tests)
 set_tests_properties(r1.authorization PROPERTIES
+    ENVIRONMENT "R1_TEST_DISABLE_HARDWARE=1"
     TIMEOUT 60
 )
 

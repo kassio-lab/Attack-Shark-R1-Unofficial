@@ -77,10 +77,17 @@ add_executable(attackshark-r1-unofficial
 )
 target_link_libraries(attackshark-r1-unofficial PRIVATE r1_ui)
 
+add_library(r1_cli_support STATIC
+    src/cli/cli_support.cpp
+    src/cli/cli_support.h
+)
+target_include_directories(r1_cli_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(r1_cli_support PUBLIC r1_hardware r1_core)
+
 add_executable(attackshark-r1-unofficial-apply
     src/cli/apply_settings.cpp
 )
-target_link_libraries(attackshark-r1-unofficial-apply PRIVATE r1_hardware r1_core)
+target_link_libraries(attackshark-r1-unofficial-apply PRIVATE r1_cli_support)
 
 include(GNUInstallDirs)
 install(TARGETS attackshark-r1-unofficial attackshark-r1-unofficial-apply
