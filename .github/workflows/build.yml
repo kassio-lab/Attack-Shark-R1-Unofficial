@@ -36,7 +36,9 @@ jobs:
         run: ctest --test-dir build --output-on-failure --no-tests=error
 
   # Verifies that the project still configures and builds cleanly with warnings
-  # treated as errors for the code we control.
+  # treated as errors for the code we control, tests included (-Werror only
+  # applies to targets built with these flags, so BUILD_TESTING must be ON for
+  # the test sources to be checked too).
   strict:
     name: Warnings as errors
     runs-on: ubuntu-24.04
@@ -55,9 +57,47 @@ jobs:
       - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=OFF \
-            -DCMAKE_CXX_FLAGS="-Wall -Wextra"
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Werror"
 
       - name: Build
         run: cmake --build build --parallel
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+  # AddressSanitizer + UndefinedBehaviorSanitizer over the whole test suite.
+  # Leak detection is disabled because Qt's platform plugin keeps global
+  # allocations alive past main(); the remaining ASan/UBSan checks stay on.
+  sanitizers:
+    name: ASan + UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@v5
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config \
+            qt6-base-dev libgl1-mesa-dev \
+            libudev-dev libusb-1.0-0-dev
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run tests
+        env:
+          ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure --no-tests=error
