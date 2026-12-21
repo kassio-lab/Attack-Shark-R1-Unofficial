@@ -96,12 +96,85 @@ void testDpiCodec()
     CHECK(r1::hardware::protocol::encodeDpi(10000) == 0xeb);
     CHECK(r1::hardware::protocol::encodeDpi(10100) == 0x76);
     CHECK(r1::hardware::protocol::encodeDpi(12000) == 0x8d);
-    CHECK(r1::hardware::protocol::encodeDpi(12001) == 0x8e);
+    CHECK(r1::hardware::protocol::encodeDpi(12100) == 0x8e);
     CHECK(r1::hardware::protocol::encodeDpi(20000) == 0xeb);
     CHECK(r1::hardware::protocol::encodeDpi(20100) == 0xeb);
     CHECK(r1::hardware::protocol::encodeDpi(20200) == 0x76);
     CHECK(r1::hardware::protocol::encodeDpi(22000) == 0x81);
     CHECK(r1::hardware::protocol::encodeDpi(22001) == 0x00);
+}
+
+// Off-grid values must encode exactly like the grid value they are snapped to,
+// so a value shown in the UI is always the value the mouse receives. The 320
+// points of the grid are the only values the sensor can represent.
+void testDpiGridSnapping()
+{
+    using r1::core::snapDpiToSupportedGrid;
+    using r1::hardware::protocol::encodeDpi;
+
+    CHECK(snapDpiToSupportedGrid(1) == 50);
+    CHECK(snapDpiToSupportedGrid(49) == 50);
+    CHECK(snapDpiToSupportedGrid(50) == 50);
+    CHECK(snapDpiToSupportedGrid(51) == 50);
+    CHECK(snapDpiToSupportedGrid(99) == 50);
+    CHECK(snapDpiToSupportedGrid(100) == 100);
+    CHECK(snapDpiToSupportedGrid(101) == 100);
+    CHECK(snapDpiToSupportedGrid(10049) == 10000);
+    CHECK(snapDpiToSupportedGrid(10050) == 10000);
+    CHECK(snapDpiToSupportedGrid(10100) == 10100);
+    CHECK(snapDpiToSupportedGrid(10101) == 10100);
+    CHECK(snapDpiToSupportedGrid(12001) == 12000);
+    CHECK(snapDpiToSupportedGrid(12099) == 12000);
+    CHECK(snapDpiToSupportedGrid(12100) == 12100);
+    CHECK(snapDpiToSupportedGrid(20150) == 20100);
+    CHECK(snapDpiToSupportedGrid(21999) == 21900);
+    CHECK(snapDpiToSupportedGrid(22000) == 22000);
+    CHECK(snapDpiToSupportedGrid(22001) == 22000);
+    CHECK(snapDpiToSupportedGrid(-5) == 50);
+
+    // Values just off the grid collapse onto their snapped neighbour.
+    CHECK(encodeDpi(51) == encodeDpi(50));
+    CHECK(encodeDpi(10049) == encodeDpi(10000));
+    CHECK(encodeDpi(12001) == encodeDpi(12000));
+    CHECK(encodeDpi(12001) == 0x8d);
+    CHECK(encodeDpi(21999) == encodeDpi(21900));
+
+    // Exhaustive: for every DPI the UI can hold, the encoded byte is exactly the
+    // byte of the snapped value, and the snapped value is on the grid.
+    int offGridCalls = 0;
+    for (int dpi = r1::core::kMinDpi; dpi <= r1::core::kMaxDpi; ++dpi) {
+        const int snapped = snapDpiToSupportedGrid(dpi);
+        if (snapped != dpi)
+            ++offGridCalls;
+        if (encodeDpi(dpi) != encodeDpi(snapped)) {
+            std::printf("FAIL: encodeDpi(%d) != encodeDpi(%d)\n", dpi, snapped);
+            ++failures;
+            break;
+        }
+        const bool onGrid = snapped <= r1::core::kMaxLowResolutionDpi
+                                ? snapped % r1::core::kLowResolutionDpiStep == 0
+                                : snapped % r1::core::kHighResolutionDpiStep == 0;
+        if (!onGrid) {
+            std::printf("FAIL: snapDpiToSupportedGrid(%d) = %d is off-grid\n", dpi, snapped);
+            ++failures;
+            break;
+        }
+    }
+    // Sanity check on the loop itself: most values are not on the grid.
+    CHECK(offGridCalls > 20000);
+
+    // The grid has exactly 320 points and each one encodes to a non-zero step.
+    int gridPoints = 0;
+    for (int dpi = r1::core::kMinDpi; dpi <= r1::core::kMaxDpi; ++dpi) {
+        if (snapDpiToSupportedGrid(dpi) != dpi)
+            continue;
+        ++gridPoints;
+        if (encodeDpi(dpi) == 0x00) {
+            std::printf("FAIL: grid point %d encodes to 0x00\n", dpi);
+            ++failures;
+        }
+    }
+    CHECK(gridPoints == 320);
 }
 
 void testDpiReport()
@@ -141,7 +214,7 @@ void testDpiReport()
     CHECK(wired[50] == report[50]);
     CHECK(wired[51] == report[51]);
 
-    settings.dpiStages = {10000, 10100, 12000, 12001, 20100, 22000};
+    settings.dpiStages = {10000, 10100, 12000, 12100, 20100, 22000};
     settings.activeStage = 6;
     const auto special = r1::hardware::protocol::buildDpiReport(settings, false);
     CHECK(special[6] == 0x38);
@@ -330,7 +403,7 @@ void testReadbackDecoders()
         }
     }
 
-    settings.dpiStages = {10000, 10100, 12000, 12001, 20100, 22000};
+    settings.dpiStages = {10000, 10100, 12000, 12100, 20100, 22000};
     settings.activeStage = 6;
     if (decodedDpi) {
         const auto special = buildDpiReport(settings, false);
@@ -485,6 +558,7 @@ int main()
     testPollingReports();
     testConfigReport();
     testDpiCodec();
+    testDpiGridSnapping();
     testDpiReport();
     testSyncPreamble();
     testWriteAckDecoding();

@@ -11,6 +11,15 @@ int clampInt(int value, int minimum, int maximum)
 }
 } // namespace
 
+int snapDpiToSupportedGrid(int dpi)
+{
+    const int clamped = clampInt(dpi, kMinDpi, kMaxDpi);
+    if (clamped <= kMaxLowResolutionDpi) {
+        return (clamped / kLowResolutionDpiStep) * kLowResolutionDpiStep;
+    }
+    return (clamped / kHighResolutionDpiStep) * kHighResolutionDpiStep;
+}
+
 DeviceSettings sanitized(DeviceSettings settings)
 {
     settings.pollingRate = clampInt(settings.pollingRate, kMinPollingRateIndex,
@@ -26,7 +35,7 @@ DeviceSettings sanitized(DeviceSettings settings)
                                          kMaxDeepSleepMinutes);
     settings.activeStage = clampInt(settings.activeStage, kMinDpiStage, kMaxDpiStage);
     for (int &dpi : settings.dpiStages)
-        dpi = clampInt(dpi, kMinDpi, kMaxDpi);
+        dpi = snapDpiToSupportedGrid(dpi);
     return settings;
 }
 
@@ -53,6 +62,10 @@ bool isProtocolValid(const DeviceSettings &settings)
         return false;
     for (int dpi : settings.dpiStages) {
         if (dpi < kMinDpi || dpi > kMaxDpi)
+            return false;
+        // Only values on the sensor step grid can be encoded and read back
+        // consistently; callers must normalize through sanitized() first.
+        if (snapDpiToSupportedGrid(dpi) != dpi)
             return false;
     }
     return true;

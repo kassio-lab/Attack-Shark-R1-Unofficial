@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <QMouseEvent>
 #include <QFile>
+#include <QLineEdit>
 
 #include <cstdio>
 
@@ -140,6 +141,59 @@ void testPerformanceControls(r1::ui::MainWindow &window)
         }
         stage2->setSelected(true);
     }
+}
+
+void testDpiStageValuesSnapToHardwareGrid(r1::ui::MainWindow &window)
+{
+    // The field must never display a value the mouse cannot be sent: typed and
+    // programmatic values snap onto the sensor step grid, and stepping across
+    // the 10000 DPI boundary moves by 100 instead of collapsing in place.
+    auto *stage = named<DpiStageRow>(&window, "dpiStageRow3");
+    CHECK(stage != nullptr);
+    if (!stage)
+        return;
+    const int original = stage->value();
+
+    stage->setValue(51);
+    CHECK(stage->value() == 50);
+    stage->setValue(12001);
+    CHECK(stage->value() == 12000);
+    stage->setValue(10049);
+    CHECK(stage->value() == 10000);
+
+    stage->setValue(10000);
+    auto *spin = stage->findChild<QSpinBox *>();
+    CHECK(spin != nullptr);
+    if (spin) {
+        spin->stepBy(1);
+        CHECK(spin->value() == 10100);
+        spin->stepBy(1);
+        CHECK(spin->value() == 10200);
+        spin->stepBy(-1);
+        CHECK(spin->value() == 10100);
+        spin->stepBy(-1);
+        CHECK(spin->value() == 10000);
+        spin->stepBy(-1);
+        CHECK(spin->value() == 9950);
+
+        // Typed text goes through the same snapping: a user typing 12345 gets
+        // the nearest lower grid value, exactly what the mouse receives.
+        auto *line = spin->findChild<QLineEdit *>();
+        CHECK(line != nullptr);
+        if (line) {
+            line->setText(QStringLiteral("12345"));
+            spin->interpretText();
+            CHECK(spin->value() == 12300);
+            line->setText(QStringLiteral("9999"));
+            spin->interpretText();
+            CHECK(spin->value() == 9950);
+            line->setText(QStringLiteral("50"));
+            spin->interpretText();
+            CHECK(spin->value() == 50);
+        }
+    }
+
+    stage->setValue(original);
 }
 
 void testSettingsControls(r1::ui::MainWindow &window, const QString &autostartPath)
@@ -430,6 +484,7 @@ int main(int argc, char **argv)
 
     testNavigation(window);
     testPerformanceControls(window);
+    testDpiStageValuesSnapToHardwareGrid(window);
     // Runs before the Settings page check on purpose: that check selects a real
     // discovered device, and the window would then carry a real device path that
     // a later Apply test could write to. Apply is exercised here while the

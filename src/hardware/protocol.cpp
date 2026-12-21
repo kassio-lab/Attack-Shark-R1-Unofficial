@@ -97,24 +97,30 @@ uint8_t encodeDpi(int dpi)
 {
     if (dpi > core::kMaxDpi)
         return 0x00;
-    if (dpi <= 50)
+
+    // Only the 320 values of the sensor step grid are representable. Snapping
+    // first keeps encodeDpi(dpi) == encodeDpi(snapDpiToSupportedGrid(dpi)) for
+    // every input, so the UI never shows a value the mouse was not sent.
+    const int snapped = core::snapDpiToSupportedGrid(dpi);
+    if (snapped <= 50)
         return baseDpiCode(0);
 
-    if (dpi <= 10000) {
-        const int index = std::clamp((dpi - 51) / 50 + 1, 0, 199);
+    if (snapped <= 10000) {
+        const int index = std::clamp((snapped - 51) / 50 + 1, 0, 199);
         return baseDpiCode(index);
     }
 
-    if (dpi <= 20100) {
-        if (dpi <= 20000) {
-            const int index = dpi <= 10100 ? 100
-                                           : 100 + std::clamp((dpi - 10101) / 100 + 1, 0, 99);
+    if (snapped <= 20100) {
+        if (snapped <= 20000) {
+            const int index = snapped <= 10100
+                                   ? 100
+                                   : 100 + std::clamp((snapped - 10101) / 100 + 1, 0, 99);
             return baseDpiCode(index);
         }
         return baseDpiCode(199);
     }
 
-    const int slot = std::clamp((dpi - 20101) / 100 + 1, 1, 19);
+    const int slot = std::clamp((snapped - 20101) / 100 + 1, 1, 19);
     return baseDpiCode(100 + (slot - 1) / 2);
 }
 
@@ -130,15 +136,15 @@ std::vector<uint8_t> buildDpiReport(const core::DeviceSettings &settings, bool w
 
     uint8_t highDpiMask = 0;
     for (int i = 0; i < core::DeviceSettings::kDpiStageCount; ++i) {
-        if (settings.dpiStages[i] > 12000)
+        if (core::snapDpiToSupportedGrid(settings.dpiStages[i]) > 12000)
             highDpiMask |= static_cast<uint8_t>(1u << i);
     }
     report[6] = highDpiMask;
     report[7] = highDpiMask;
 
     for (int i = 0; i < core::DeviceSettings::kDpiStageCount; ++i) {
-        report[8 + i] = encodeDpi(settings.dpiStages[i]);
-        const int dpi = settings.dpiStages[i];
+        const int dpi = core::snapDpiToSupportedGrid(settings.dpiStages[i]);
+        report[8 + i] = encodeDpi(dpi);
         report[16 + i] = (dpi >= 10100 && dpi <= 12000) ? 0x01 : 0x00;
     }
 

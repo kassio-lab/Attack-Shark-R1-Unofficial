@@ -47,6 +47,19 @@ void testSanitization()
     CHECK(clean.dpiStages[4] == 22000);
     CHECK(clean.dpiStages[5] == 22000);
 
+    // Sanitizing snaps DPI onto the sensor step grid (downwards), so the value
+    // stored and shown is always the value the mouse receives.
+    settings.dpiStages = {51, 10049, 12001, 20150, 21999, 1234};
+    const r1::core::DeviceSettings snapped = r1::core::sanitized(settings);
+    CHECK(snapped.dpiStages[0] == 50);
+    CHECK(snapped.dpiStages[1] == 10000);
+    CHECK(snapped.dpiStages[2] == 12000);
+    CHECK(snapped.dpiStages[3] == 20100);
+    CHECK(snapped.dpiStages[4] == 21900);
+    CHECK(snapped.dpiStages[5] == 1200);
+    // Sanitizing is idempotent and keeps grid values untouched.
+    CHECK(r1::core::sanitized(snapped).dpiStages == snapped.dpiStages);
+
     settings.keyResponseMs = 49;
     CHECK(r1::core::sanitized(settings).keyResponseMs == 50);
     settings.keyResponseMs = 51;
@@ -70,6 +83,13 @@ void testProtocolValidation()
     settings = r1::core::DeviceSettings{};
     settings.dpiStages[3] = 22001;
     CHECK(!r1::core::isProtocolValid(settings));
+
+    // Off-grid DPI cannot be represented by the firmware step byte, so the
+    // protocol-level check rejects it instead of silently changing the value.
+    settings = r1::core::DeviceSettings{};
+    settings.dpiStages[3] = 12001;
+    CHECK(!r1::core::isProtocolValid(settings));
+    CHECK(r1::core::isProtocolValid(r1::core::sanitized(settings)));
 }
 
 void testProfiles()

@@ -1,5 +1,7 @@
 #include "ui/widgets.h"
 
+#include "core/device_settings.h"
+
 #include <QBoxLayout>
 #include <QCoreApplication>
 #include <QEasingCurve>
@@ -15,6 +17,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPropertyAnimation>
+#include <QValidator>
 #include <QWheelEvent>
 #include <QWindow>
 #include <QtMath>
@@ -1356,6 +1359,52 @@ DpiSpinBox::DpiSpinBox(QWidget *parent)
     UiTheme::setResponsiveHeight(this, 34);
     setFocusPolicy(Qt::StrongFocus);
     UiTheme::setFontSpec(this, 16, QFont::Normal);
+}
+
+void DpiSpinBox::setValue(int value)
+{
+    QSpinBox::setValue(r1::core::snapDpiToSupportedGrid(value));
+}
+
+int DpiSpinBox::valueFromText(const QString &text) const
+{
+    QString digits;
+    for (const QChar ch : text) {
+        if (ch.isDigit())
+            digits.append(ch);
+        else if (!digits.isEmpty())
+            break;
+    }
+    bool ok = false;
+    const int parsed = digits.toInt(&ok);
+    return ok ? r1::core::snapDpiToSupportedGrid(parsed) : minimum();
+}
+
+QValidator::State DpiSpinBox::validate(QString &, int &) const
+{
+    // Any DPI up to the maximum is a valid entry: an off-grid value is snapped
+    // on commit instead of being rejected while the user is still typing.
+    return QValidator::Acceptable;
+}
+
+void DpiSpinBox::stepBy(int steps)
+{
+    // Above 10000 DPI the grid uses 100 DPI steps. Stepping there must move by
+    // 100 even though the spin box's own step is the low-range 50, otherwise
+    // repeated steps would keep collapsing back onto the same grid point.
+    int current = r1::core::snapDpiToSupportedGrid(value());
+    for (int i = 0; i < qAbs(steps); ++i) {
+        if (steps > 0) {
+            current += current < r1::core::kMaxLowResolutionDpi
+                           ? r1::core::kLowResolutionDpiStep
+                           : r1::core::kHighResolutionDpiStep;
+        } else {
+            current -= current > r1::core::kMaxLowResolutionDpi
+                           ? r1::core::kHighResolutionDpiStep
+                           : r1::core::kLowResolutionDpiStep;
+        }
+    }
+    setValue(current);
 }
 
 DpiStageRow::DpiStageRow(int index, QWidget *parent)

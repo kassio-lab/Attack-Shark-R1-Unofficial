@@ -101,7 +101,9 @@ std::vector<uint8_t> buildDpiReport(const core::DeviceSettings &settings, bool w
 std::vector<uint8_t> buildSyncPreambleReport(bool wired);
 
 // Convert a DPI value to the hardware step byte using the documented step
-// curve. Returns 0 for values above the hardware maximum.
+// curve. The value is first snapped to the sensor step grid (multiples of 50
+// up to 10000, multiples of 100 above it), so off-grid values encode exactly
+// like their snapped value. Returns 0 for values above the hardware maximum.
 uint8_t encodeDpi(int dpi);
 
 // Decode a received battery frame. Returns std::nullopt for frames that do not

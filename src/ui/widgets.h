@@ -1,6 +1,7 @@
 #ifndef R1_UI_WIDGETS_H
 #define R1_UI_WIDGETS_H
 
+#include <QAbstractSpinBox>
 #include <QAbstractButton>
 #include <QComboBox>
 #include <QEvent>
@@ -262,6 +263,14 @@ class DpiSpinBox : public QSpinBox
 {
 public:
     explicit DpiSpinBox(QWidget *parent = nullptr);
+
+    // The sensor only exposes 320 values (50 DPI steps up to 10000, 100 DPI
+    // steps above it). Typed or programmatic values are snapped down onto that
+    // grid so the field never shows a value the mouse cannot be sent.
+    void setValue(int value);
+    int valueFromText(const QString &text) const override;
+    void stepBy(int steps) override;
+    QValidator::State validate(QString &text, int &position) const override;
 };
 
 // Borderless editable combo-like field for a DPI stage.

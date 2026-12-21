@@ -50,7 +50,7 @@ DeviceSettings SettingsStore::loadDeviceSettings() const
             bool parsed = false;
             const int candidate = storedDpi[i].toInt(&parsed);
             if (parsed)
-                value = std::clamp(candidate, kMinDpi, kMaxDpi);
+                value = snapDpiToSupportedGrid(candidate);
         }
         loaded.dpiStages[i] = value;
     }
