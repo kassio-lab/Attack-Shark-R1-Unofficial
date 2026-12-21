@@ -173,6 +173,15 @@ void testForeignDeviceIsNeverOpened()
     CHECK(afterBattery.openAttempts == 0);
     CHECK(afterBattery.interfacesClaimed == 0);
 
+    // "Read from mouse" uses the same guard: a foreign device must not be
+    // opened to read its (non-existent) Attack Shark configuration.
+    r1::hardware::usb_stats::resetCounters();
+    CHECK(!r1::hardware::readSettings(foreignNode).has_value());
+    const r1::hardware::usb_stats::Counters afterRead =
+        r1::hardware::usb_stats::counters();
+    CHECK(afterRead.openAttempts == 0);
+    CHECK(afterRead.interfacesClaimed == 0);
+
     // Defence in depth: even if a caller resolves the location itself and hands
     // it straight to the transport, the transport refuses to open it.
     r1::hardware::usb_stats::resetCounters();

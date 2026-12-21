@@ -106,6 +106,13 @@ std::vector<uint8_t> buildSyncPreambleReport(bool wired);
 // like their snapped value. Returns 0 for values above the hardware maximum.
 uint8_t encodeDpi(int dpi);
 
+// Inverse of encodeDpi(): returns the grid DPI value represented by a stage
+// register byte together with that stage's mid-range and over-12k flag bits.
+// Ten high-range registers are shared by two grid values (20200/20300,
+// 20400/20500, ...); the lower value is returned, matching the downward
+// snapping used everywhere else. Returns 0 when no grid value matches.
+int decodeDpi(uint8_t registerByte, bool stageMid, bool stageOver12k);
+
 // Decode a received battery frame. Returns std::nullopt for frames that do not
 // carry battery information so callers can keep listening.
 std::optional<BatteryReading> decodeBatteryFrame(const uint8_t *bytes, int length);

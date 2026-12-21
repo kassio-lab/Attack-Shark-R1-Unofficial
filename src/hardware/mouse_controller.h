@@ -46,6 +46,26 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
 protocol::BatteryReading readBattery(const QString &devnode);
 QString describeApplyResult(ApplyResult result);
 
+// Settings read back from the mouse's Feature Reports through the same 0xA0
+// permission handshake used for verification. `settings` always holds a value
+// for every field; fields whose stored firmware value has no UI representation
+// are reported through the extra members so the caller does not silently
+// rewrite them on the next Apply.
+struct DeviceSnapshot {
+    core::DeviceSettings settings;
+    int storedColorModeNibble = 0;
+    // False when the firmware lighting mode is one of Static/StaticDpi/
+    // BreathingDpi, which have no entry in this UI; settings.colorMode then
+    // keeps the Disabled default and must not be treated as the stored mode.
+    bool colorModeRepresentable = false;
+};
+
+// Reads the current settings from the device (polling rate, lighting/debounce
+// configuration and DPI/sensor report) without writing anything. Returns
+// std::nullopt when the node is not an authorized Attack Shark device, the
+// device is busy or unreachable, or the reports cannot be decoded.
+std::optional<DeviceSnapshot> readSettings(const QString &devnode);
+
 // True only for ApplyResult::Ok. Callers persist hardware settings from this
 // predicate alone, so a rolled-back or partially applied session is never
 // stored as if the mouse had accepted it.

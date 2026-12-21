@@ -175,6 +175,47 @@ void testDpiGridSnapping()
         }
     }
     CHECK(gridPoints == 320);
+
+    // decodeDpi() is the inverse used by "Read from mouse": every grid value
+    // round-trips to a value that re-encodes to the same register and flags.
+    int decodeFailures = 0;
+    for (int dpi = r1::core::kMinDpi; dpi <= r1::core::kMaxDpi; ++dpi) {
+        if (snapDpiToSupportedGrid(dpi) != dpi)
+            continue;
+        const bool mid = dpi >= 10100 && dpi <= 12000;
+        const bool over = dpi > 12000;
+        const int decoded =
+            r1::hardware::protocol::decodeDpi(encodeDpi(dpi), mid, over);
+        if (decoded <= 0 || encodeDpi(decoded) != encodeDpi(dpi)
+            || (decoded >= 10100 && decoded <= 12000) != mid
+            || (decoded > 12000) != over) {
+            if (decodeFailures < 3)
+                std::printf("FAIL: decodeDpi(0x%02x, %d, %d) = %d for %d DPI\n",
+                            encodeDpi(dpi), mid, over, decoded, dpi);
+            ++decodeFailures;
+        }
+    }
+    CHECK(decodeFailures == 0);
+
+    // Known points, including registers shared by two high-range values (the
+    // lower is returned) and the flag-disambiguated 0xeb.
+    CHECK(r1::hardware::protocol::decodeDpi(0x01, false, false) == 50);
+    CHECK(r1::hardware::protocol::decodeDpi(0x12, false, false) == 800);
+    CHECK(r1::hardware::protocol::decodeDpi(0x75, false, false) == 5000);
+    CHECK(r1::hardware::protocol::decodeDpi(0xeb, false, false) == 10000);
+    CHECK(r1::hardware::protocol::decodeDpi(0xeb, false, true) == 20000);
+    CHECK(r1::hardware::protocol::decodeDpi(0x76, true, false) == 10100);
+    CHECK(r1::hardware::protocol::decodeDpi(0x76, false, true) == 20200);
+    CHECK(r1::hardware::protocol::decodeDpi(0x8d, true, false) == 12000);
+    CHECK(r1::hardware::protocol::decodeDpi(0x8e, false, true) == 12100);
+    CHECK(r1::hardware::protocol::decodeDpi(0x81, false, true) == 22000);
+    // A register shared by two ranges only decodes with the flags that belong
+    // to a real encoded value; mismatched flags pick the other matching grid
+    // point or nothing, never an invalid one.
+    CHECK(encodeDpi(r1::hardware::protocol::decodeDpi(0x81, true, false)) == 0x81);
+    // Unencodable bytes and the reserved zero byte are rejected.
+    CHECK(r1::hardware::protocol::decodeDpi(0x00, false, false) == 0);
+    CHECK(r1::hardware::protocol::decodeDpi(0xff, false, false) == 0);
 }
 
 void testDpiReport()

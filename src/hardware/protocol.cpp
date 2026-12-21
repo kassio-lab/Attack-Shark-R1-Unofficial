@@ -124,6 +124,31 @@ uint8_t encodeDpi(int dpi)
     return baseDpiCode(100 + (slot - 1) / 2);
 }
 
+int decodeDpi(uint8_t registerByte, bool stageMid, bool stageOver12k)
+{
+    if (registerByte == 0)
+        return 0;
+
+    // Walk the 320 grid points in ascending order. The stage flags distinguish
+    // 10000 from 20000/20100, which share register 0xeb, and the lowest value
+    // sharing a register wins among the ambiguous pairs.
+    for (int dpi = core::kMinDpi; dpi <= core::kMaxLowResolutionDpi;
+         dpi += core::kLowResolutionDpiStep) {
+        if (encodeDpi(dpi) == registerByte && !stageMid && !stageOver12k)
+            return dpi;
+    }
+    for (int dpi = core::kMaxLowResolutionDpi + core::kHighResolutionDpiStep;
+         dpi <= core::kMaxDpi; dpi += core::kHighResolutionDpiStep) {
+        if (encodeDpi(dpi) != registerByte)
+            continue;
+        const bool mid = dpi >= 10100 && dpi <= 12000;
+        const bool over = dpi > 12000;
+        if (mid == stageMid && over == stageOver12k)
+            return dpi;
+    }
+    return 0;
+}
+
 std::vector<uint8_t> buildDpiReport(const core::DeviceSettings &settings, bool wired)
 {
     std::vector<uint8_t> report(wired ? 52 : 56, 0x00);
