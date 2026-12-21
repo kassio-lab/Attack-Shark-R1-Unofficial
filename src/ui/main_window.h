@@ -61,12 +61,32 @@ public:
                                            const core::DeviceSettings &settings,
                                            const QString &profileName = QString());
 
+    // Test seam: replaces the 0xA0 read used by "Read from mouse" so the UI
+    // flow (fill editors, persist, async guard) runs without hardware.
+    using ReadImplementation =
+        std::function<std::optional<hardware::DeviceSnapshot>(const QString &)>;
+    void setReadImplementationForTests(ReadImplementation implementation);
+    // Runs one full read cycle synchronously; true when a snapshot was applied.
+    bool runReadForTests(const QString &devicePath);
+    bool isReadingForTests() const { return m_readWatcher != nullptr; }
+    core::DeviceSettings lastSnapshotSettingsForTests() const
+    {
+        return m_lastSnapshotSettings;
+    }
+    bool lastSnapshotColorRepresentableForTests() const
+    {
+        return m_lastSnapshotColorRepresentable;
+    }
+    int lastSnapshotColorNibbleForTests() const { return m_lastSnapshotColorNibble; }
+
     // Test helpers exposing observable state without reaching into widgets.
     core::DeviceSettings appliedSettingsForTests() const { return m_appliedSettings; }
     core::DeviceSettings storedSettingsForTests() const;
     bool isApplyingForTests() const { return m_applyWatcher != nullptr; }
     QString lastApplyDialogTitleForTests() const { return m_lastApplyDialogTitle; }
     QString lastApplyDialogTextForTests() const { return m_lastApplyDialogText; }
+    QString lastReadDialogTitleForTests() const { return m_lastReadDialogTitle; }
+    QString lastReadDialogTextForTests() const { return m_lastReadDialogText; }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -81,6 +101,8 @@ private slots:
     void onQuitTriggered();
 
     void onApplyClicked();
+    void onReadFromMouseClicked();
+    void onReadFinished();
     void onDpiRowSelected(int index);
     void onColorModeChanged();
     void onShowAllToggled(bool checked);
@@ -129,6 +151,9 @@ private:
 
     void showDpiToast(int dpi);
     void showApplyDialog(bool warning, const QString &title, const QString &text);
+    void showReadDialog(bool warning, const QString &title, const QString &text);
+    void setReadControlsEnabled(bool enabled);
+    void startRead(const QString &devicePath);
     void setupSystemTray();
     void setTrayEnabled(bool enabled);
 
@@ -182,6 +207,14 @@ private:
     // unapplied form is never written to disk or treated as device state.
     core::DeviceSettings m_appliedSettings;
     ApplyImplementation m_applyImplementation;
+    ReadImplementation m_readImplementation;
+    QFutureWatcher<std::optional<hardware::DeviceSnapshot>> *m_readWatcher = nullptr;
+    QString m_readDevicePath;
+    core::DeviceSettings m_lastSnapshotSettings;
+    bool m_lastSnapshotColorRepresentable = true;
+    int m_lastSnapshotColorNibble = 0;
+    QString m_lastReadDialogTitle;
+    QString m_lastReadDialogText;
     QFutureWatcher<hardware::protocol::BatteryReading> *m_batteryWatcher = nullptr;
     QFutureWatcher<hardware::ApplyResult> *m_applyWatcher = nullptr;
     QString m_applyDevicePath;

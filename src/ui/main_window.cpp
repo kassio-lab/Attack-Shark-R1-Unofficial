@@ -420,6 +420,15 @@ PageWidget *MainWindow::createPerformancePage()
     bottomRow->setContentsMargins(0, 0, 0, 0);
     bottomRow->setSpacing(0);
     bottomRow->addStretch(1);
+    auto *readButton = UiTheme::makeSecondaryButton(QStringLiteral("Read from mouse"));
+    readButton->setObjectName(QStringLiteral("readFromMouseButton"));
+    m_readFromMouseButton = readButton;
+    UiTheme::setResponsiveSize(readButton, 170, 39);
+    readButton->setToolTip(
+        QStringLiteral("Read the settings currently stored in the mouse (Report 0xA0)"));
+    connect(readButton, &QPushButton::clicked, this, &MainWindow::onReadFromMouseClicked);
+    bottomRow->addWidget(readButton);
+    UiTheme::addGap(bottomRow, 12, true, content);
     auto *applyButton = UiTheme::makePrimaryButton(QStringLiteral("Apply"));
     applyButton->setObjectName(QStringLiteral("performanceApplyButton"));
     UiTheme::setResponsiveSize(applyButton, 85, 39);
@@ -615,6 +624,8 @@ PageWidget *MainWindow::createSettingsPage()
     m_deviceCombo->setEmptyText(QStringLiteral("No Attack Shark device found"));
     UiTheme::setResponsiveSize(m_deviceCombo, 346, 37);
     m_deviceCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    connect(m_deviceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) { updateDeviceAuthorizationState(); });
     deviceRowLayout->addWidget(m_deviceCombo, 0, Qt::AlignVCenter);
     UiTheme::addGap(deviceRowLayout, 10, true, deviceRow);
 
@@ -637,7 +648,15 @@ PageWidget *MainWindow::createSettingsPage()
     deviceRowLayout->addWidget(showAllLabel, 0, Qt::AlignVCenter);
     deviceRowLayout->addStretch(1);
     c1->addWidget(deviceRow);
-    UiTheme::addGap(c1, 28, false, card1);
+    UiTheme::addGap(c1, 8, false, card1);
+
+    m_deviceAuthorizationLabel = UiTheme::makeLabel(QString(), 13, QFont::Normal,
+                                                    QStringLiteral("#9099a0"), card1);
+    m_deviceAuthorizationLabel->setObjectName(QStringLiteral("deviceAuthorizationLabel"));
+    m_deviceAuthorizationLabel->setWordWrap(true);
+    m_deviceAuthorizationLabel->setVisible(false);
+    c1->addWidget(m_deviceAuthorizationLabel);
+    UiTheme::addGap(c1, 18, false, card1);
 
     QLabel *profilesLabel = UiTheme::makeLabel(QStringLiteral("Profiles"), 16,
                                                QFont::Normal, kFieldLabelColor, card1);
@@ -1140,13 +1159,14 @@ void MainWindow::startApply(const QString &devicePath,
                             const core::DeviceSettings &settings,
                             const QString &profileName)
 {
-    if (m_applyWatcher)
+    if (m_applyWatcher || m_readWatcher)
         return;
 
     m_applyDevicePath = devicePath;
     m_applySettings = settings;
     m_applyProfileName = profileName;
     setApplyControlsEnabled(false);
+    setReadControlsEnabled(false);
     // Any earlier "press Apply" hint is obsolete once a write is in flight.
     if (m_titleBar)
         m_titleBar->setStatusText(QString());
@@ -1196,6 +1216,144 @@ hardware::ApplyResult MainWindow::runApplyForTests(const QString &devicePath,
     return m_lastApplyResult;
 }
 
+// ---------------------------------------------------------------------------
+// Read from mouse (Report 0xA0)
+// ---------------------------------------------------------------------------
+
+void MainWindow::onReadFromMouseClicked()
+{
+    if (m_readWatcher || m_applyWatcher)
+        return;
+    if (m_currentDevicePath.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Error"),
+                             QStringLiteral("No device selected. Open Settings to choose a device."));
+        return;
+    }
+
+    const std::optional<hardware::UsbLocation> location =
+        hardware::resolveUsbLocation(m_currentDevicePath);
+    if (!m_readImplementation && (!location || !hardware::isAuthorizedDevice(*location))) {
+        QMessageBox::warning(
+            this, QStringLiteral("Unsupported device"),
+            QStringLiteral("\"%1\" is not a supported Attack Shark mouse; its settings "
+                           "cannot be read.")
+                .arg(m_currentDevicePath));
+        return;
+    }
+
+    startRead(m_currentDevicePath);
+}
+
+void MainWindow::startRead(const QString &devicePath)
+{
+    if (m_readWatcher)
+        return;
+
+    m_readDevicePath = devicePath;
+    setReadControlsEnabled(false);
+    if (m_titleBar)
+        m_titleBar->setStatusText(QStringLiteral("Reading settings from the mouse\u2026"));
+
+    const ReadImplementation implementation = m_readImplementation;
+    m_readWatcher = new QFutureWatcher<std::optional<hardware::DeviceSnapshot>>(this);
+    connect(m_readWatcher,
+            &QFutureWatcher<std::optional<hardware::DeviceSnapshot>>::finished,
+            this, &MainWindow::onReadFinished);
+    if (implementation) {
+        m_readWatcher->setFuture(QtConcurrent::run([implementation, devicePath]() {
+            return implementation(devicePath);
+        }));
+    } else {
+        m_readWatcher->setFuture(QtConcurrent::run([devicePath]() {
+            return hardware::readSettings(devicePath);
+        }));
+    }
+}
+
+void MainWindow::onReadFinished()
+{
+    if (!m_readWatcher)
+        return;
+
+    const std::optional<hardware::DeviceSnapshot> snapshot = m_readWatcher->result();
+    m_readWatcher->deleteLater();
+    m_readWatcher = nullptr;
+    setReadControlsEnabled(true);
+    m_readDevicePath.clear();
+
+    if (!snapshot) {
+        if (m_titleBar)
+            m_titleBar->setStatusText(QString());
+        showReadDialog(true, QStringLiteral("Read failed"),
+                       QStringLiteral("Could not read the settings from the mouse. Wake it "
+                                      "and try again; nothing was changed."));
+        return;
+    }
+
+    // The device is the source of truth for its own configuration: the editor
+    // and the persisted state both move to what was just read, without writing
+    // anything to the mouse.
+    m_lastSnapshotSettings = snapshot->settings;
+    m_lastSnapshotColorRepresentable = snapshot->colorModeRepresentable;
+    m_lastSnapshotColorNibble = snapshot->storedColorModeNibble;
+    m_appliedSettings = snapshot->settings;
+    m_store.saveDeviceSettings(m_appliedSettings);
+    applySettingsToUi(m_appliedSettings);
+    if (m_titleBar)
+        m_titleBar->setStatusText(QString());
+
+    QString detail = QStringLiteral("Settings read from %1.").arg(m_currentDevicePath);
+    if (!snapshot->colorModeRepresentable) {
+        detail += QStringLiteral(" The stored lighting mode (firmware value %1) has no "
+                                 "entry in this UI, so it is shown as Disabled and will "
+                                 "be kept until you choose another mode.")
+                      .arg(snapshot->storedColorModeNibble);
+    }
+    showReadDialog(false, QStringLiteral("Read from mouse"), detail);
+}
+
+void MainWindow::showReadDialog(bool warning, const QString &title, const QString &text)
+{
+    m_lastReadDialogTitle = title;
+    m_lastReadDialogText = text;
+    if (m_readImplementation)
+        return;
+    if (warning)
+        QMessageBox::warning(this, title, text);
+    else
+        QMessageBox::information(this, title, text);
+}
+
+void MainWindow::setReadControlsEnabled(bool enabled)
+{
+    if (m_readFromMouseButton)
+        m_readFromMouseButton->setEnabled(enabled);
+    // Apply and the read path share the USB interface, so they exclude each other.
+    if (enabled)
+        updateDeviceAuthorizationState();
+    else
+        setApplyControlsEnabled(false);
+}
+
+bool MainWindow::runReadForTests(const QString &devicePath)
+{
+    startRead(devicePath);
+    if (!m_readWatcher)
+        return false;
+
+    QElapsedTimer timer;
+    timer.start();
+    while (m_readWatcher && timer.elapsed() < 15000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+    return m_lastReadDialogTitle == QStringLiteral("Read from mouse");
+}
+
+void MainWindow::setReadImplementationForTests(ReadImplementation implementation)
+{
+    m_readImplementation = std::move(implementation);
+}
+
 void MainWindow::showApplyDialog(bool warning, const QString &title, const QString &text)
 {
     m_lastApplyDialogTitle = title;
@@ -1220,7 +1378,6 @@ void MainWindow::onApplyFinished()
     m_applyWatcher->deleteLater();
     m_applyWatcher = nullptr;
     QGuiApplication::restoreOverrideCursor();
-    setApplyControlsEnabled(true);
     updateDeviceAuthorizationState();
 
     const QString devicePath = m_applyDevicePath;
@@ -1251,7 +1408,7 @@ void MainWindow::onApplyFinished()
     // Confirmed by ACK and read-back: this is now the device state, so it
     // becomes the persisted state and the value Cancel restores.
     m_appliedSettings = settings;
-    m_store.saveDeviceSettings(settings);
+    m_store.saveDeviceSettings(m_appliedSettings);
     if (m_titleBar)
         m_titleBar->setStatusText(QString());
 
@@ -1292,13 +1449,32 @@ void MainWindow::populateDevices(bool allDevices, const QString &preferredPath)
     int select = -1;
     for (int i = 0; i < m_devices.size(); ++i) {
         const hardware::InputDeviceInfo &device = m_devices[i];
-        m_deviceCombo->addItem(QStringLiteral("%1 (%2)").arg(device.name, device.devnode));
+        // "Show All" is inspection only: mark entries this project cannot write
+        // to, so the list itself explains why Apply stays disabled.
+        const QString suffix = hardware::isAuthorizedDevice(device)
+            ? QString()
+            : QStringLiteral(" — unsupported");
+        m_deviceCombo->addItem(
+            QStringLiteral("%1 (%2)%3").arg(device.name, device.devnode, suffix));
         if (device.devnode == wanted)
             select = i;
+    }
+    if (select < 0 && !m_devices.isEmpty()) {
+        // Prefer an authorized entry when the wanted one is not in the list.
+        for (int i = 0; i < m_devices.size(); ++i) {
+            if (hardware::isAuthorizedDevice(m_devices[i])) {
+                select = i;
+                break;
+            }
+        }
     }
     if (select < 0 && !m_devices.isEmpty())
         select = 0;
     m_deviceCombo->setCurrentIndex(select);
+
+    // Must run after the list changes: Apply/Read availability depends on the
+    // selected entry being an authorized Attack Shark device.
+    updateDeviceAuthorizationState();
 }
 
 QString MainWindow::selectedDevicePath() const
@@ -1330,9 +1506,10 @@ void MainWindow::updateDeviceAuthorizationState()
     const bool hasDevice = m_deviceCombo && m_deviceCombo->currentIndex() >= 0;
     const bool authorized = selectedDeviceIsAuthorized();
     const bool canWrite = hasDevice && authorized;
-    setApplyControlsEnabled(canWrite && m_applyWatcher == nullptr);
-    if (auto *readButton = findChild<QPushButton *>(QStringLiteral("readFromMouseButton")))
-        readButton->setEnabled(canWrite && m_applyWatcher == nullptr);
+    const bool busy = m_applyWatcher != nullptr || m_readWatcher != nullptr;
+    setApplyControlsEnabled(canWrite && !busy);
+    if (m_readFromMouseButton)
+        m_readFromMouseButton->setEnabled(canWrite && !busy);
 
     if (m_deviceAuthorizationLabel) {
         if (hasDevice && !authorized) {
