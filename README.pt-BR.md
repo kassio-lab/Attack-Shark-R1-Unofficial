@@ -36,7 +36,8 @@ O código atual é uma implementação independente organizada em camadas própr
 - Polling rate: 125 Hz, 250 Hz, 500 Hz e 1000 Hz.
 - Tempo de resposta das teclas: 4–50 ms em passos de 2 ms.
 - Controles de Angle Snap e Ripple Control.
-- Seis estágios de DPI editáveis (50–22000 DPI), com estágio ativo selecionável e aviso de DPI na tela.
+- Seis estágios de DPI editáveis (50–22000 DPI) na grade real do sensor (passos de 50 DPI até 10000, 100 DPI acima), com estágio ativo selecionável e aviso de DPI na tela. Valores digitados são ajustados para baixo até um passo representável, então o número exibido é o número que o mouse recebe.
+- **Read from mouse** lê do dispositivo as configurações atuais de polling, DPI, energia e iluminação (Relatório `0xA0`, somente leitura) e preenche o editor com elas.
 
 ### Energia e iluminação
 - Temporizador de suspensão (1–30 minutos) e de suspensão profunda (1–40 minutos).
@@ -49,18 +50,20 @@ O código atual é uma implementação independente organizada em camadas própr
 > A interface chama o campo de "Stored lighting mode" e avisa isso.
 
 ### Configurações e integração com o sistema
-- Seleção de dispositivo, atualização da lista e opção **Show All**.
+- Seleção de dispositivo, atualização da lista e opção **Show All**. **Show All** serve apenas para inspeção: dispositivos que não são mouses Attack Shark suportados aparecem com o sufixo `— unsupported` e não podem receber escrita nem leitura de bateria.
 - Perfis integrados: **Default**, **Efficiency**, **Workstation** e **Performance**.
 - **Minimize to System Tray** com ações Show/Hide e Quit.
 - **Run at startup** por meio de uma entrada de autostart XDG.
 - Configurações em etapas com **Cancel** / **OK**.
 - Instância única: ao abrir o aplicativo novamente, a janela existente é focalizada.
 - Utilitário headless `attackshark-r1-unofficial-apply` para reaplicar as configurações salvas sem abrir a interface gráfica.
+- Acesso por teclado: `Ctrl+Q` encerra e `Escape` fecha a janela; encerrar durante um Apply ou uma leitura aguarda a operação terminar.
 
 ### Interface
 - Janela escura sem moldura, com barra de título própria e redimensionamento pelas bordas e cantos.
 - Três páginas: **Performance**, **Power & LED** e **Settings**.
 - Layout responsivo que escala tipografia, ícones, controles, cards, margens e espaçamentos de janelas compactas (mínimo 640×440) até 4K/tela cheia. A rolagem vertical aparece apenas quando necessário.
+- Cores de texto secundárias atingem contraste WCAG AA (≥ 4,5:1) sobre os fundos do card e da janela, e a fonte da interface recorre a Noto Sans, DejaVu Sans ou Liberation Sans quando Open Sans não está instalada.
 - Interface em inglês.
 
 ## Interface
@@ -113,7 +116,9 @@ Isso instala:
 
 em `/usr/local` por padrão. A regra udev só é instalada em prefixos de sistema
 (`/usr` e `/usr/local`, ambos lidos pelo udev); use
-`-DR1_INSTALL_UDEV_RULES=ON` para forçá-la ou `=OFF` para ignorá-la. Depois de
+`-DR1_INSTALL_UDEV_RULES=ON` para forçá-la ou `=OFF` para ignorá-la. Ela sempre
+vai para `<prefix>/lib/udev/rules.d`, mesmo quando a distribuição compila com
+`-DCMAKE_INSTALL_LIBDIR=lib64` (o udev nunca lê `lib64`). Depois de
 instalar ou remover a regra, recarregue o udev:
 
 ```sh
@@ -162,9 +167,11 @@ Abra o **Attack Shark R1 Unofficial** pelo menu de aplicativos ou execute:
 attackshark-r1-unofficial
 ```
 
-- **Performance**: escolha polling rate, tempo de resposta das teclas, Angle Snap, Ripple Control e valores de DPI. Clique em um estágio de DPI para torná-lo ativo. Pressione **Apply** para enviar as configurações ao mouse.
+- **Performance**: escolha polling rate, tempo de resposta das teclas, Angle Snap, Ripple Control e valores de DPI. Clicar em um estágio de DPI apenas o seleciona (a barra de título mostra uma dica); pressione **Apply** para enviar a seleção e os demais valores ao mouse. **Read from mouse** carrega as configurações atuais do dispositivo no editor sem escrever nada.
 - **Power & LED**: ajuste os temporizadores de suspensão e suspensão profunda e selecione o modo de LED. Pressione **Apply** para enviá-los ao mouse.
-- **Settings**: escolha o dispositivo, ative opcionalmente **Show All**, aplique um perfil e alterne **Minimize to System Tray** ou **Run at startup**. Use **Cancel** para descartar alterações pendentes ou **OK** para salvá-las. O botão **Apply** do perfil aplica o preset selecionado imediatamente.
+- **Settings**: escolha o dispositivo, ative opcionalmente **Show All** (somente inspeção — dispositivos que não são Attack Shark aparecem como `— unsupported` e não podem receber escrita), aplique um perfil e alterne **Minimize to System Tray** ou **Run at startup**. Use **Cancel** para descartar alterações pendentes ou **OK** para salvá-las. O botão **Apply** do perfil aplica o preset selecionado imediatamente.
+
+As configurações só são gravadas depois que o mouse as confirmou: um Apply que falha deixa o mouse e a configuração salva intactos, e fechar a janela não persiste valores que o dispositivo nunca aceitou.
 
 As configurações são armazenadas com Qt `QSettings` em:
 
@@ -213,7 +220,7 @@ O utilitário aguarda brevemente o mouse aparecer e retorna código diferente de
 
 ## Testes
 
-O projeto inclui testes automatizados que não exigem hardware, além de uma sonda claramente separada para hardware físico.
+O projeto inclui testes automatizados que não exigem hardware, além de uma sonda de hardware opcional (opt-in).
 
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
@@ -221,18 +228,21 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-- `r1.protocol` valida a codificação dos relatórios, o codec de DPI, a decodificação de quadros de bateria, ACK/consulta/leitura de retorno e caminhos de erro.
+- `r1.protocol` valida a codificação dos relatórios, o codec de DPI e o ajuste à grade de passos, a decodificação de quadros de bateria, ACK/consulta/leitura de retorno (`decodeDpi` percorre os 320 registradores) e caminhos de erro.
 - `r1.settings` valida limites, perfis, persistência via QSettings e integração de autostart.
-- `r1.ui` exercita a interface Qt offscreen, incluindo controles, configurações em etapas, integração de startup e invariantes de layout responsivo.
-- `r1.hardware.probe` usa os backends reais libudev/libusb. É marcado com o label `hardware`, exige um mouse Attack Shark físico e é ignorado pelo CTest quando nenhum dispositivo está presente.
+- `r1.authorization` prova que dispositivos que não são mouses Attack Shark nunca chegam a `libusb_open()` nem a `libusb_claim_interface()`: os caminhos de Apply, bateria, leitura e sessão direta os recusam. Usa os backends reais libudev/libusb para descoberta, mas nunca abre um dispositivo externo, então roda na suíte padrão; a metade que depende de um dispositivo físico se auto-ignora quando não há nenhum.
+- `r1.ui` exercita a interface Qt offscreen, incluindo controles, configurações em etapas, o contrato de persistência do Apply (só um apply confirmado é salvo), seleção de estágio sem alegar escrita, **Show All** apenas como inspeção, **Read from mouse**, razões de contraste, fallback de fonte, atalhos, encerramento adiado e invariantes de layout responsivo.
+- `r1.hardware.probe` usa os backends reais libudev/libusb e é **opt-in** (`-DR1_ENABLE_HARDWARE_TESTS=ON`): exige um mouse Attack Shark físico e um `ctest` comum nem o compila.
 
 Para exercitar manualmente o caminho real de escrita:
 
 ```sh
-./build/tests/r1_hardware_probe --apply
+cmake -B build-hw -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DR1_ENABLE_HARDWARE_TESTS=ON
+cmake --build build-hw -j$(nproc)
+./build-hw/tests/r1_hardware_probe --apply
 ```
 
-Isso aplica as configurações salvas ao dispositivo detectado. `--apply` só retorna sucesso quando cada escrita é confirmada por ACK e a leitura de retorno do firmware via Relatório `0xA0` corresponde às configurações salvas. A sonda não simula comunicação USB; testes de protocolo operam apenas sobre buffers de bytes e não representam uma sessão de hardware.
+Isso aplica as configurações salvas ao dispositivo detectado. `--apply` só retorna sucesso quando cada escrita é confirmada por ACK e a leitura de retorno do firmware via Relatório `0xA0` corresponde às configurações salvas. A sonda não simula comunicação USB; testes de protocolo operam apenas sobre buffers de bytes e não representam uma sessão de hardware. O gancho de teste de rollback também é habilitado por `-DR1_ENABLE_FAULT_INJECTION=ON` e é recusado no configure para builds Release.
 
 ## Estado atual do desenvolvimento
 
@@ -247,7 +257,7 @@ Isso aplica as configurações salvas ao dispositivo detectado. `--apply` só re
 - A interface do aplicativo está disponível apenas em inglês no momento.
 - Ainda não há pacotes de distribuição (AUR, `.deb` etc.); o repositório inclui uma regra udev para acesso USB.
 - O projeto tem como alvo o Attack Shark R1. Alguns caminhos de protocolo também reconhecem quadros de bateria do X11/X6 e o ID com fio mais antigo, mas esses dispositivos não são o alvo principal e podem apresentar diferenças não testadas.
-- A CI compila e executa os testes no Ubuntu; os testes de hardware continuam locais. Consulte [`.github/workflows/build.yml`](.github/workflows/build.yml).
+- A CI compila e executa os testes no Ubuntu; os testes de hardware continuam locais e são opt-in. Consulte [`.github/workflows/build.yml`](.github/workflows/build.yml).
 - A licença MIT cobre o código-fonte, a documentação e a arte original deste repositório. Consulte [docs/PROVENANCE.md](docs/PROVENANCE.md) para a auditoria de procedência.
 
 ## Roadmap

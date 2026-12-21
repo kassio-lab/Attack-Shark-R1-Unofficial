@@ -6,6 +6,8 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QSettings>
+#include <QStringList>
 #include <QTemporaryDir>
 
 #include <cstdio>
@@ -183,6 +185,32 @@ void testPersistence()
     }
 }
 
+void testOffGridMigration()
+{
+    // A configuration written by an older build can hold values the sensor
+    // cannot represent (for example a typed 12001). Loading it must snap them
+    // onto the grid instead of handing an off-grid value to the encoder.
+    {
+        QSettings raw(QStringLiteral("AttackSharkR1Unofficial"), QStringLiteral("app"));
+        raw.setValue(QStringLiteral("dpiValues"),
+                     QStringList{QStringLiteral("12001"), QStringLiteral("51"),
+                                 QStringLiteral("10049"), QStringLiteral("21999"),
+                                 QStringLiteral("20150"), QStringLiteral("1234")});
+        raw.remove(QStringLiteral("dpiActive"));
+        raw.sync();
+    }
+
+    const r1::core::DeviceSettings loaded = r1::core::SettingsStore().loadDeviceSettings();
+    CHECK(loaded.dpiStages[0] == 12000);
+    CHECK(loaded.dpiStages[1] == 50);
+    CHECK(loaded.dpiStages[2] == 10000);
+    CHECK(loaded.dpiStages[3] == 21900);
+    CHECK(loaded.dpiStages[4] == 20100);
+    CHECK(loaded.dpiStages[5] == 1200);
+    // The migrated settings are protocol-valid as loaded.
+    CHECK(r1::core::isProtocolValid(loaded));
+}
+
 void testAutostart()
 {
     const QString exec = QStringLiteral("/usr/bin/attackshark-r1-unofficial");
@@ -213,6 +241,7 @@ int main(int argc, char **argv)
     testProtocolValidation();
     testProfiles();
     testPersistence();
+    testOffGridMigration();
     testAutostart();
 
     if (failures == 0)

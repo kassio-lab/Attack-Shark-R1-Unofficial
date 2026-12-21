@@ -45,7 +45,7 @@ the physical mouse. Those observations are listed separately as pending.
 | USB write protocol: wireless ACK (`03 10 50 <status> <id>`) | Every report (`0x0C`, `0x04`, `0x05`, `0x06`) produced `03 10 50 00 <id>`; a corrupted checksum produced reject `03 10 50 01 04` with unchanged read-back; interleaved battery frame `03 10 40 01 0a` was ignored | Firmware state changed only when ACK status was `0` | `FUNCIONA` |
 | Report `0xA0` read-back handshake | `SET_FEATURE(0xA0)` + `GET_FEATURE(0xA0)` (`buf[1] == 1`) + `GET_FEATURE(target)` returned firmware state byte-for-byte in a separate process after the write session closed | Independent of the write session; values survived closing/reopening the USB session and an earlier `libusb_reset_device` | `FUNCIONA` |
 | Polling rate (`0x06`): 125/250/500/1000 Hz | ACK + read-back matched all four rates: 125 Hz (`08 f7`), 250 Hz (`04 fb`), 500 Hz (`02 fd`), 1000 Hz (`01 fe`) | **Effective rate measured on hardware** by counting HID input reports on the receiver's `hidraw` node while the pointer was moved: 1000 Hz → **1001** reports/s, 500 Hz → **501**, 250 Hz → **251**, 125 Hz → **126** | `FUNCIONA` |
-| DPI stages and active stage (`0x04`) | ACK + read-back matched six distinct stages `400, 800, 1600, 2400, 3200, 6000` (active stage 5); default `800, 1200, 2400, 3200, 5000, 21800` (active stage 2); and the boundary set `800, 10100, 12000, 12001, 18000, 22000` (active stage 6) with mid-range flags `00 01 01 00 00 00` and over-12k mask `0x38` | **Cursor speed observed by the user**: active stage 6 (`400..6400`) made the pointer visibly faster, active stage 1 (`400`) visibly slower | `FUNCIONA` |
+| DPI stages and active stage (`0x04`) | ACK + read-back matched six distinct stages `400, 800, 1600, 2400, 3200, 6000` (active stage 5); default `800, 1200, 2400, 3200, 5000, 21800` (active stage 2); and the boundary set `800, 10100, 12000, 12100, 18000, 22000` (active stage 6) with mid-range flags `00 01 01 00 00 00` and over-12k mask `0x38`. The original run requested `12001` there and the firmware stored the `0x8e` register, which decodes to `12100`: the sensor grid has no `12001`, and the value was encoded as the next step while the UI displayed the request. See [DPI step grid](#dpi-step-grid-and-off-grid-input) | **Cursor speed observed by the user**: active stage 6 (`400..6400`) made the pointer visibly faster, active stage 1 (`400`) visibly slower | `FUNCIONA` |
 | Angle Snap | Flag written with ACK; read-back reflected `false` (original) and `true` (test) | **User drew slow, deliberately shaky horizontal strokes with it on and reported the lines snapping to straight** | `FUNCIONA` |
 | Ripple Control | Flag written with ACK; read-back reflected `false` (original) and `true` (test) | **User drew slow diagonal strokes with it on and reported the trace visibly smoother/steadier** | `FUNCIONA` |
 | Key Response / Debounce | Read-back matched `10 ms` (default), `12 ms` and `50 ms` (boundary test) in `0x05[10]`; all even values 4–50 ms unit-tested | **User set 4 ms and reported sharper clicking / fewer accidental doubles**; not measured with an external latency instrument | `FUNCIONA` (human-observed) |
@@ -59,6 +59,9 @@ the physical mouse. Those observations are listed separately as pending.
 | Wired USB mode (`1d57:fa61` / `1d57:fa55`) | Report formats and retry rules are covered by unit tests | No wired device available to connect | `NÃO VALIDADA` |
 | Battery percentage, charging and discharge | Live frames at 100% decoded, persisted and displayed; five consecutive reads this session all returned `available=yes charging=no percent=100` | Charging transition and discharge below 100% not observed (the unit stayed full) | `PARCIAL` |
 | Power-cycle persistence (unplug receiver/mouse or power off) | State survives closing the USB session and `libusb_reset_device` | Real power loss not tested | `NÃO VALIDADA` |
+| Refusing a foreign USB device before opening it | A real non-Attack-Shark mouse (`1c4f:0084`, SiGma Micro, `/dev/input/event8`) is enumerated, offered through **Show All** and then refused: `applySettings`, `readBattery`, `readSettings`, `UsbSession::open` and the headless helper all return `-12` UnsupportedDevice, and the instrumented counters show `libusb_open` was never reached (`openAttempts == 0`, `interfacesClaimed == 0`). See [Refusing foreign USB devices](#refusing-foreign-usb-devices-authorization) | The foreign mouse's kernel driver is never detached and its input nodes keep working | `FUNCIONA` (no write path entered) |
+| Reading current settings from the mouse (**Read from mouse**) | New `hardware::readSettings()` reads `0x06`, `0x05` and `0x04` through the same `0xA0` handshake and decodes them into a `DeviceSnapshot`. `protocol::decodeDpi()` is exhaustively round-tripped over all 320 grid registers and checked against the real read-back bytes recorded below (`0x8d` = 12000, `0x8e` = 12100, shared registers resolved to the lower value) | The read session itself was not exercised against the mouse in this revision; only the decoder is verified against hardware bytes | `PARCIAL` |
+| No persistence without a confirmed apply | The GUI keeps applied settings separate from the staged editor values and writes them only on `ApplyResult::Ok`. On hardware, a failed apply during the click-through left `app.conf` at the old value (`settings file pollingRate=1 (250 Hz): no`). Offscreen tests cover success, failure, cancel and the read path | The mouse was never left half-configured by the GUI | `FUNCIONA` |
 
 The single `NÃO FUNCIONA` entry is a hardware property of this R1 unit, not a
 code defect: the firmware accepts and stores every lighting mode, but this
@@ -69,6 +72,16 @@ Five features were upgraded from `PARCIAL` to `FUNCIONA` by observing the mouse
 physically: effective polling rate (measured, not inferred), DPI/cursor speed,
 Angle Snap, Ripple Control and Key Response. Details and the measurement method
 are in [Physical validation session](#physical-validation-session).
+
+The three entries after the power-cycle row cover the alpha.2 audit fixes. Two
+of them are `FUNCIONA` without a write: refusing a foreign device is proved by
+counters that stay at zero while a real foreign mouse is enumerated and
+selected, and the persistence rule is proved by the failed-apply click-through
+above plus offscreen tests. **Read from mouse** is `PARCIAL` on purpose: the
+decoder is checked against the real `0x8e`/`0x8d` read-backs in this document,
+but the read session itself was not driven against the receiver in this
+revision — the only traffic sent to the mouse was the read-only probe's battery
+poll, and no `readSettings()` call was issued to the device.
 
 ## Root cause and fix (wireless write synchronization)
 
@@ -174,10 +187,19 @@ separate process confirmed the firmware state:
 
 Decoded from `0x04`: Angle Snap on (`[3]=01`), Ripple Control on (`[4]=01`),
 enabled mask `0x3f`, over-12k mask `0x38` (`[6]==[7]`), stage registers
-`12 76 8d 8e d3 81` for `800, 10100, 12000, 12001, 18000, 22000`, mid-range
+`12 76 8d 8e d3 81` for `800, 10100, 12000, 12100, 18000, 22000`, mid-range
 flags `00 01 01 00 00 00` (stages 2 and 3), active stage `6`. From `0x05`:
 Color Breathing (`[3]=0x40`), deep sleep 40 min (`[4..5]=0x21 0x88`), sleep
 30 min (`[9]=0x3c`), key response 50 ms (`[10]=0x19`). From `0x06`: 500 Hz.
+
+The original run requested `12001` for stage 4 rather than `12100`. The firmware
+stored `0x8e`, and `0x8e` is the register for the next grid point above
+`12000`, so the stored value decodes to `12100` — the request was off the
+sensor's step grid. That is exactly the defect fixed in this revision: off-grid
+values are now snapped down to a representable neighbour before they are shown,
+stored or encoded, so `12001` becomes `12000` everywhere instead of silently
+becoming `12100` on the device. See
+[DPI step grid and off-grid input](#dpi-step-grid-and-off-grid-input).
 
 A further temporary configuration (`250 Hz`, `Neon`) was also applied and read
 back:
@@ -381,9 +403,10 @@ accepted does not claim a rollback, because nothing changed.
 
 ### Verification on real hardware
 
-A test-only build (`-DR1_ENABLE_FAULT_INJECTION`, never the shipped binaries)
-forces the session to fail at a chosen point. Each case was run against the
-physical receiver, with the firmware read back independently before and after:
+A test-only build (`-DR1_ENABLE_FAULT_INJECTION=ON` at configure time, refused
+in Release/MinSizeRel builds and never part of the shipped binaries) forces the
+session to fail at a chosen point. Each case was run against the physical
+receiver, with the firmware read back independently before and after:
 
 | Injected failure | Helper result | Firmware read-back |
 | --- | --- | --- |
@@ -425,12 +448,105 @@ with events: 2  /dev/input/event4 | 2.4G Wireless Device | 1d57:fa60
 preferred(default): /dev/input/mouse0
 ```
 
+Without **Show All**, discovery now drops every node whose vendor/product pair
+is not an Attack Shark mouse, so the application cannot offer to write to, or
+poll the battery of, an unrelated device. The machine used for these tests does
+have such devices (a `1c4f:0084` SiGma Micro mouse, a touchpad, hubs), and none
+of them appear in the filtered list. **Show All** still lists them for
+inspection and marks them `— unsupported`; see
+[Refusing foreign USB devices](#refusing-foreign-usb-devices-authorization).
+
 ### DPI codec equivalence
 
 The algorithmic DPI codec was compared against the 320-entry step table used by
 the legacy implementation for every value from 0 to 22500 DPI: **0 mismatches**.
 The two apparent non-monotonic jumps (at 10010 and 20110 DPI) exist in the
 hardware's own mapping and are therefore preserved.
+
+Equivalence with the legacy table was necessary but not sufficient: the legacy
+codec truncated off-grid requests, so `12001` produced the `0x8e` register
+(`12100`) while the UI kept showing `12001`. The codec now snaps first (see
+[DPI step grid](#dpi-step-grid-and-off-grid-input)), which leaves every on-grid
+value unchanged and makes every off-grid value round down instead of jumping to
+the next register. `r1.protocol` checks both properties exhaustively.
+
+### DPI step grid and off-grid input
+
+The DPI byte in `0x04` can only address 320 sensor steps: multiples of 50 from
+50 to 10000 DPI, then multiples of 100 from 10100 to 22000 DPI. Ten of those
+registers are reached by two different high-range values, so a register alone
+does not always identify one value; the per-stage mid-range flag (`0x04[16..21]`)
+and over-12k mask (`0x04[6..7]`) complete the encoding. `protocol::decodeDpi()`
+resolves the ambiguity to the lower of the two values.
+
+`core::snapDpiToSupportedGrid()` rounds an arbitrary request **down** to the
+nearest representable step and is applied by `sanitized()`, the settings store,
+`encodeDpi()` and the `0x04` flag computation, so the value shown in the UI, the
+value written to `app.conf` and the value the mouse receives are always
+identical. `isProtocolValid()` now rejects an off-grid value instead of encoding
+one value and displaying another.
+
+The hardware read-back above is the evidence that this mattered: a request for
+`12001` DPI was stored as `0x8e`, the register for `12100`. Requests in the UI
+are snapped when typed or stepped (100 DPI above 10000), so the spin box cannot
+hold a value the sensor would round. `r1.protocol` checks the whole
+`50..22000` range: every input encodes to the same byte as its snapped value,
+and every snapped value is on the grid.
+
+Existing configurations are migrated on load: `settings_tests` covers a stored
+`12001` being read back as `12000` without the file being rewritten to an
+unrepresentable value.
+
+### Refusing foreign USB devices (authorization)
+
+With **Show All** enabled, the device list includes every input device on the
+system. Selecting one used to be enough to send an Apply or a battery poll to it,
+detaching the kernel driver from interface 2 of an unrelated mouse.
+
+Discovery now filters to the Attack Shark vendor ID (`0x1d57`) and the three
+known product IDs (`fa60`, `fa61`, `fa55`). Entries that fail that check are
+still listed — that is the point of **Show All**, which is inspection only — but
+they are suffixed `— unsupported`, the editor is read-only for them, and every
+entry point rejects them before any USB call:
+
+- `hardware::applySettings()` returns `ApplyResult::UnsupportedDevice` (`-12`)
+  before taking the lock or opening the device.
+- `hardware::readBattery()` and `hardware::readSettings()` return an empty
+  reading/snapshot instead of opening the device.
+- `UsbSession::open()` itself refuses a descriptor whose VID/PID is not
+  supported, so a future caller cannot bypass the check.
+- The GUI disables **Apply** and **Read from mouse** for such a device and the
+  headless helper exits with the same result code.
+
+`hardware::usb_stats::counters()` instruments the exact points where
+`libusb_open()` and `libusb_claim_interface()` are called, and
+`r1.authorization` asserts both counters stay at zero while a real foreign mouse
+(`1c4f:0084`, SiGma Micro) is enumerated, selected, applied to, battery-polled
+and read from. Because no USB call is attempted, the test needs no privileges
+and runs in the default CTest suite on any machine; the physical-device half
+skips itself when no foreign input node is present.
+
+### Reading settings from the mouse
+
+**Read from mouse** on the Performance page runs `hardware::readSettings()` on a
+background worker, exactly like Apply. It issues only `GET_FEATURE` traffic
+through the `0xA0` permission handshake — nothing is written — and decodes the
+three reports into a `DeviceSnapshot`:
+
+- polling rate, key response, sleep/deep-sleep, Angle Snap and Ripple Control
+  from `0x06`/`0x05`;
+- the six stage values and active stage from `0x04`, decoded with
+  `protocol::decodeDpi()`;
+- whether the stored lighting nibble has a UI entry. Modes the UI does not
+  expose (`Static`, `StaticDpi`, `BreathingDpi`) are reported as such and left
+  untouched on the next apply instead of being flattened to `Disabled`.
+
+On success the editor and the stored preferences both move to what the mouse
+reports, since the device is authoritative for its own configuration; the dialog
+says which lighting mode could not be represented. On failure nothing changes —
+neither the editor nor `app.conf` — and the dialog asks the user to wake the
+mouse. Apply and Read are mutually exclusive, and both disable the other button
+while they run.
 
 ### USB permissions
 
@@ -464,6 +580,11 @@ Installing: ~/.local/share/icons/hicolor/512x512/apps/attackshark-r1-unofficial.
   `/usr/share`, and `99-attackshark-r1.rules` in `/usr/lib/udev/rules.d`. The
   udev rule is skipped for non-`/usr` prefixes; `-DR1_INSTALL_UDEV_RULES=ON`
   forces it.
+- The rule destination does not follow `CMAKE_INSTALL_LIBDIR`: a distribution
+  configuring `-DCMAKE_INSTALL_LIBDIR=lib64` still gets the rule in
+  `<prefix>/lib/udev/rules.d` (and not in `<prefix>/lib64/udev/rules.d`, where
+  udev never looks). Verified for prefixes `/usr`, `/usr/local`,
+  `/home/zy/.local` and `/opt/attackshark`, with and without `lib64`.
 
 ### Connection loss / USB reset
 
@@ -595,6 +716,28 @@ and Xwayland produced identical output):
 - **Button captions at every supported size** — 640×440 through 1920×1080: no
   caption is clipped, including "Cancel" on the Settings page. This is enforced
   by `r1.ui`.
+- **Stage selection versus write** — clicking a DPI stage only selects it and
+  shows a neutral hint ("Stage N selected — press Apply to write it to the
+  mouse"); it does not show the `DPI: N` toast until an Apply actually
+  succeeded.
+- **Muted text contrast** — the three secondary greys flagged by the audit
+  (`#7f868c`, `#6f767c`, `#767c82`) were below WCAG AA (4.5:1) on the card and
+  window surfaces. They are now `#9099a0` (5.64:1), `#8f979e` (5.52:1) and
+  `#8e959b` (5.39:1); `r1.ui` computes the contrast ratio of each against both
+  backgrounds and asserts it is at least 4.5:1.
+- **Font fallback** — the interface font is resolved at startup by probing
+  `Open Sans`, `Noto Sans`, `DejaVu Sans` and `Liberation Sans` with
+  `QFontInfo` and using the first family that actually resolves (platform
+  default as the last resort), so a machine without Open Sans no longer gets a
+  silent substitution. The application font, widget fonts and every
+  `font-family` style sheet use the resolved name; `r1.ui` checks that the
+  resolved family is one Qt can provide and that a missing candidate is skipped.
+- **Keyboard access and safe quit** — `Ctrl+Q` quits and `Escape` closes the
+  window. Closing or quitting while an Apply or a read is in flight no longer
+  destroys the window under the worker: the request is deferred (the title bar
+  says "Finishing the current operation before quitting…") and completed when
+  the operation ends, whether it succeeded or failed. `r1.ui` drives both
+  shortcuts and a deferred quit during an injected Apply and read.
 
 ## Battery telemetry
 
@@ -674,9 +817,11 @@ observation:
 - Set Key Response to 4 ms and 50 ms and compare input latency if measurable.
 - Set Sleep to 1 min and Deep Sleep to 1 min, leave the mouse idle, and observe
   when the LED/radio powers down and how it wakes.
-- Use boundary DPI values (`10100`, `12000`, `12001`, `18000`, `22000`) in a
-  fresh Apply and verify the read-back (`0x04[16..21]` mid flags and
-  `0x04[6..7]` over-12k mask) plus cursor speed.
+- Use boundary DPI values (`10000`, `10100`, `12000`, `12100`, `18000`,
+  `22000`) in a fresh Apply and verify the read-back (`0x04[16..21]` mid flags
+  and `0x04[6..7]` over-12k mask) plus cursor speed. An off-grid request such as
+  `12001` must now be snapped to `12000` in the editor, the stored file and the
+  read-back; if the device still reports `12100`, the snap is not wired in.
 
 ### LED modes
 
@@ -759,7 +904,25 @@ same report for at least two settings values so field offsets are unambiguous.
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build -j$(nproc)
-ctest --test-dir build --output-on-failure       # hardware test skips if absent
+ctest --test-dir build --output-on-failure       # hardware-free suite
+```
+
+The physical probe is opt-in so a plain `ctest` run never touches the mouse:
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
+      -DR1_ENABLE_HARDWARE_TESTS=ON
+cmake --build build -j$(nproc)
+ctest --test-dir build -L hardware --output-on-failure
 ./build/tests/r1_hardware_probe                  # read-only probe
 ./build/tests/r1_hardware_probe --apply          # writes saved settings
+```
+
+The rollback checks need the fault-injection hook, which is refused in Release
+builds and must be enabled explicitly:
+
+```sh
+cmake -B build-debug -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
+      -DR1_ENABLE_FAULT_INJECTION=ON
+R1_FAULT_INJECT_AFTER_REPORTS=2 ./build-debug/attackshark-r1-unofficial-apply
 ```

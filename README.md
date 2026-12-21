@@ -36,7 +36,8 @@ The current codebase is an independent implementation organized around dedicated
 - Polling rate: 125 Hz, 250 Hz, 500 Hz and 1000 Hz.
 - Key response time: 4–50 ms in 2 ms steps.
 - Angle Snap and Ripple Control toggles.
-- Six editable DPI stages (50–22000 DPI), selectable active stage and on-screen DPI feedback.
+- Six editable DPI stages (50–22000 DPI) on the sensor's real step grid (50 DPI steps up to 10000, 100 DPI above), selectable active stage and on-screen DPI feedback. Typed values snap down to a representable step so the number shown is the number the mouse receives.
+- **Read from mouse** reads the current polling, DPI, power and lighting settings back from the device (Report `0xA0`, read-only) and fills the editor with them.
 
 ### Power and lighting
 - Sleep timer (1–30 minutes) and deep sleep timer (1–40 minutes).
@@ -49,18 +50,20 @@ The current codebase is an independent implementation organized around dedicated
 > to the X11 family. The UI labels the field "Stored lighting mode" and says so.
 
 ### Settings and system integration
-- Device selection, refresh and **Show All**.
+- Device selection, refresh and **Show All**. **Show All** is inspection only: devices that are not supported Attack Shark mice are listed with an `— unsupported` suffix and can neither be written to nor polled.
 - Built-in profiles: **Default**, **Efficiency**, **Workstation** and **Performance**.
 - **Minimize to System Tray** with Show/Hide and Quit actions.
 - **Run at startup** through an XDG autostart entry.
 - Staged settings with **Cancel** / **OK**.
 - Single-instance behavior: launching the app again focuses the existing window.
 - Headless helper `attackshark-r1-unofficial-apply` for re-applying saved settings without the GUI.
+- Keyboard access: `Ctrl+Q` quits and `Escape` closes the window; quitting during an Apply or a read waits for the operation to finish.
 
 ### Interface
 - Custom dark frameless window with a native title bar and edge/corner resizing.
 - Three pages: **Performance**, **Power & LED** and **Settings**.
 - Responsive layout scaling typography, icons, controls, cards, margins and spacing from compact windows (minimum 640×440) up to 4K/fullscreen. Vertical scrolling appears only when needed.
+- Secondary text colours meet WCAG AA contrast (≥ 4.5:1) on the card and window backgrounds, and the interface font falls back from Open Sans to Noto Sans, DejaVu Sans or Liberation Sans when a family is not installed.
 - English UI.
 
 ## Interface
@@ -113,7 +116,9 @@ This installs:
 
 into `/usr/local` by default. The udev rule is only installed for system
 prefixes (`/usr` and `/usr/local`, both of which udev reads); pass
-`-DR1_INSTALL_UDEV_RULES=ON` to force it, or `=OFF` to skip it. After installing
+`-DR1_INSTALL_UDEV_RULES=ON` to force it, or `=OFF` to skip it. It always lands
+in `<prefix>/lib/udev/rules.d`, even when the distribution builds with
+`-DCMAKE_INSTALL_LIBDIR=lib64` (udev never reads `lib64`). After installing
 or removing the rule, reload udev:
 
 ```sh
@@ -162,9 +167,11 @@ Launch **Attack Shark R1 Unofficial** from the application menu or run:
 attackshark-r1-unofficial
 ```
 
-- **Performance**: choose polling rate, key response time, Angle Snap, Ripple Control and DPI values. Click a DPI stage to make it active. Press **Apply** to send the settings to the mouse.
+- **Performance**: choose polling rate, key response time, Angle Snap, Ripple Control and DPI values. Clicking a DPI stage only selects it (the title bar shows a hint); press **Apply** to write the selection and the other values to the mouse. **Read from mouse** loads the current device settings into the editor without writing anything.
 - **Power & LED**: adjust sleep and deep sleep timers and select the LED mode. Press **Apply** to send them to the mouse.
-- **Settings**: choose the device, optionally enable **Show All**, apply a profile, and toggle **Minimize to System Tray** or **Run at startup**. Use **Cancel** to discard staged changes or **OK** to save them. The profile **Apply** button applies the selected preset immediately.
+- **Settings**: choose the device, optionally enable **Show All** (inspection only — non-Attack-Shark devices are marked `— unsupported` and cannot be written to), apply a profile, and toggle **Minimize to System Tray** or **Run at startup**. Use **Cancel** to discard staged changes or **OK** to save them. The profile **Apply** button applies the selected preset immediately.
+
+Settings are written only after the mouse confirmed them: a failed Apply leaves both the mouse and the saved configuration untouched, and closing the window does not persist values the device never accepted.
 
 Settings are stored with Qt `QSettings` in:
 
@@ -213,7 +220,7 @@ The helper waits briefly for the mouse to appear and exits with a non-zero code 
 
 ## Testing
 
-The project includes automated tests that do not require hardware, plus a clearly separated hardware probe.
+The project includes automated tests that do not require hardware, plus an opt-in hardware probe.
 
 ```sh
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
@@ -221,18 +228,21 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-- `r1.protocol` validates report encoding, the DPI codec, battery-frame decoding, wireless ACK/query/read-back decoding and error paths.
+- `r1.protocol` validates report encoding, the DPI codec and its step-grid snapping, battery-frame decoding, wireless ACK/query/read-back decoding (`decodeDpi` round trips all 320 registers) and error paths.
 - `r1.settings` validates clamping, profiles, QSettings persistence and autostart integration.
-- `r1.ui` exercises the Qt interface offscreen, including controls, staged settings, startup integration and responsive layout invariants.
-- `r1.hardware.probe` uses the real libudev/libusb backends. It is marked with the `hardware` label, requires a physical Attack Shark mouse, and is skipped by CTest when no device is present.
+- `r1.authorization` proves that devices which are not Attack Shark mice never reach `libusb_open()` or `libusb_claim_interface()`: the Apply, battery, read and direct-session paths all refuse them. It uses the real libudev/libusb backends for discovery but never opens a foreign device, so it runs in the default suite; the physical-device half skips itself when no such node exists.
+- `r1.ui` exercises the Qt interface offscreen, including controls, staged settings, the Apply persistence contract (only a confirmed apply is saved), stage selection without a write claim, **Show All** as inspection only, **Read from mouse**, contrast ratios, font fallback, shortcuts, deferred quit and responsive layout invariants.
+- `r1.hardware.probe` uses the real libudev/libusb backends and is **opt-in** (`-DR1_ENABLE_HARDWARE_TESTS=ON`): it requires a physical Attack Shark mouse and a plain `ctest` run does not even build it.
 
 To exercise the real write path manually:
 
 ```sh
-./build/tests/r1_hardware_probe --apply
+cmake -B build-hw -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DR1_ENABLE_HARDWARE_TESTS=ON
+cmake --build build-hw -j$(nproc)
+./build-hw/tests/r1_hardware_probe --apply
 ```
 
-This applies the currently saved settings to the detected device. `--apply` succeeds only when every write is acknowledged and the firmware read-back through Report `0xA0` matches the saved settings. The probe does not simulate USB communication; protocol-only tests operate on byte buffers and do not claim to represent a hardware session.
+This applies the currently saved settings to the detected device. `--apply` succeeds only when every write is acknowledged and the firmware read-back through Report `0xA0` matches the saved settings. The probe does not simulate USB communication; protocol-only tests operate on byte buffers and do not claim to represent a hardware session. The rollback test hook is likewise gated by `-DR1_ENABLE_FAULT_INJECTION=ON` and is refused at configure time for Release builds.
 
 ## Development status
 
@@ -247,7 +257,7 @@ This applies the currently saved settings to the detected device. `--apply` succ
 - The application UI is currently available in English only.
 - No distribution packages (AUR, `.deb`, etc.) are provided yet; the repository does ship a udev rule for USB access.
 - The project targets the Attack Shark R1. Some protocol paths also recognize X11/X6 battery frames and the older wired ID, but those devices are not the primary target and may have untested differences.
-- CI runs the build and test suite on Ubuntu; hardware tests remain local. See [`.github/workflows/build.yml`](.github/workflows/build.yml).
+- CI runs the build and test suite on Ubuntu; hardware tests remain local and are opt-in. See [`.github/workflows/build.yml`](.github/workflows/build.yml).
 - The MIT license covers the source code, documentation and original artwork in this repository. See [docs/PROVENANCE.md](docs/PROVENANCE.md) for the provenance audit.
 
 ## Roadmap

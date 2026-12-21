@@ -40,10 +40,11 @@ The current implementation is organized by responsibility rather than by histori
 
 | File | Responsibility |
 | --- | --- |
-| `device_discovery.h/.cpp` | libudev enumeration of input nodes, Attack Shark VID/PID matching, name lookup, preferred wired-device selection and node-to-USB resolution. |
-| `usb_transport.h/.cpp` | RAII libusb session: context, device handle, kernel-driver detach/reattach, interface claim, control transfers and interrupt reads. |
-| `protocol.h/.cpp` | Pure report builders, the algorithmic DPI codec, battery-frame decoder, wireless write-ACK decoder, Report `0xA0` query handshake helpers, read-back decoders and protocol constants. No libusb/udev calls. |
-| `mouse_controller.h/.cpp` | High-level operations: apply a `DeviceSettings` object with per-report wireless ACK handling and Report `0xA0` read-back verification, and read battery state from a device node. Serializes USB access with an in-process mutex and a per-device lock file in `$XDG_RUNTIME_DIR`, so the GUI and the headless helper cannot collide on the same interface. |
+| `device_discovery.h/.cpp` | libudev enumeration of input nodes, Attack Shark VID/PID matching, name lookup, preferred wired-device selection and node-to-USB resolution. Also the single authorization gate (`isAuthorizedDevice`): discovery filters on it, and every path that would open a USB device checks it first. |
+| `usb_transport.h/.cpp` | RAII libusb session: context, device handle, kernel-driver detach/reattach, interface claim, control transfers and interrupt reads. Refuses a descriptor whose VID/PID is not an Attack Shark product before `libusb_open()`. |
+| `usb_access_stats.h/.cpp` | Atomic counters incremented at the two points where a foreign device would be opened or claimed, so tests can assert those points were never reached. |
+| `protocol.h/.cpp` | Pure report builders, the algorithmic DPI codec (`encodeDpi`/`decodeDpi` over the 320-step sensor grid), battery-frame decoder, wireless write-ACK decoder, Report `0xA0` query handshake helpers, read-back decoders and protocol constants. No libusb/udev calls. |
+| `mouse_controller.h/.cpp` | High-level operations: apply a `DeviceSettings` object with per-report wireless ACK handling and Report `0xA0` read-back verification, read the current settings into a `DeviceSnapshot`, and read battery state. Serializes USB access with an in-process mutex and a per-device lock file in `$XDG_RUNTIME_DIR`, so the GUI and the headless helper cannot collide on the same interface. |
 
 ### `src/ui`
 
@@ -58,7 +59,7 @@ The current implementation is organized by responsibility rather than by histori
 | --- | --- |
 | `src/main.cpp` | GUI entry point and single-instance coordination. |
 | `src/app/desktop_session.*` | Root-to-desktop-user environment adoption and privilege drop when launched via pkexec/sudo. |
-| `src/app/theme.*` | Fusion palette and Open Sans application font. |
+| `src/app/theme.*` | Fusion palette and interface font. The font family is resolved at runtime (Open Sans, Noto Sans, DejaVu Sans, Liberation Sans, then the platform default) instead of being requested by name. |
 | `src/app/single_instance.*` | QLocalServer/QLocalSocket activation channel. |
 | `src/cli/apply_settings.cpp` | Headless helper that reads persisted settings and applies them to the preferred device. |
 
@@ -75,6 +76,13 @@ The current implementation is organized by responsibility rather than by histori
    On wired hardware (not available for testing here) the reference behavior is up to five attempts with a 200 ms settle delay after an accepted transfer.
 6. The controller reads `0x06`, `0x05` and `0x04` back through the Report `0xA0` permission handshake and verifies the decoded values before returning `ApplyResult::Ok`. The session then releases the interface, reattaches the kernel driver if needed and closes libusb resources.
 
+### Reading settings from the mouse
+
+1. **Read from mouse** (within `MainWindow`) runs `hardware::readSettings()` on a background worker, mutually exclusive with Apply.
+2. The device is authorized and resolved exactly as for a write; the cross-process lock is acquired non-blocking, and a busy device yields no result rather than blocking the UI.
+3. Reports `0x06`, `0x05` and `0x04` are read through the Report `0xA0` handshake and decoded into a `DeviceSnapshot`. `decodeDpi()` is the inverse of `encodeDpi()` and resolves the ten registers shared by two high-range values to the lower value.
+4. Only `GET_FEATURE` traffic is issued — nothing is written. On success the editor and the stored preferences move to the snapshot; on failure neither changes.
+
 ### Reading battery state
 
 1. `hardware::readBattery()` resolves the input node.
@@ -87,12 +95,19 @@ The current implementation is organized by responsibility rather than by histori
 
 `SettingsStore` keeps the existing QSettings keys (`colorMode`, `pollingRate`, `angleSnap`, `rippleControl`, `sleepTime`, `deepSleepTime`, `keyRespTime`, `dpiValues`, `dpiActive`, `devicePath`, `allDevices`, `minimizeToTray`, `lastBatteryPercent`). Existing user configuration therefore remains readable after upgrading.
 
+The GUI keeps two values apart: `m_appliedSettings` is what the device last confirmed (or what was just read from it), and the editors hold staged values. Staged values are written to the store **only** when `ApplyResult::Ok` comes back, by `onApplyFinished`; `closeEvent`, **OK** and **Cancel** never persist a staged value. Closing the window while an Apply or a read is in flight is deferred until the operation finishes. DPI values from an older configuration are snapped to the sensor grid when they are loaded.
+
 ## Testing strategy
 
-- `tests/protocol_tests.cpp` validates pure protocol encodings, the DPI codec, battery frame decoding, wireless ACK/query/read-back decoding and hardware-independent error paths.
-- `tests/settings_tests.cpp` validates clamping/validation, built-in profiles, QSettings round trips and autostart creation.
-- `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen, including navigation, controls, staged settings, startup integration, responsive layout invariants, button caption widths, the empty device selector state and the asynchronous Apply contract (Apply buttons disabled while the worker runs, the window thread keeps processing events, and a failed apply does not persist settings).
-- `tests/hardware_probe.cpp` uses the real libudev/libusb backends. It requires a physical Attack Shark mouse, exits with code 77 when none is present and supports a manual `--apply` write test; `--apply` succeeds only when every report is acknowledged and the Report `0xA0` read-back matches.
+- `tests/protocol_tests.cpp` validates pure protocol encodings, the DPI codec and its exhaustive grid snapping/round trip, battery frame decoding, wireless ACK/query/read-back decoding and hardware-independent error paths.
+- `tests/settings_tests.cpp` validates clamping/validation, built-in profiles, QSettings round trips, migration of off-grid stored DPI values and autostart creation.
+- `tests/authorization_tests.cpp` asserts that a foreign USB device never reaches `libusb_open()` or `libusb_claim_interface()`, using the real libudev/libusb discovery backends but no privileged access; it runs in the default suite.
+- `tests/ui_tests.cpp` exercises the Qt Widgets presentation layer offscreen, including navigation, controls, staged settings, startup integration, responsive layout invariants, button caption widths, the empty device selector state, the asynchronous Apply contract (Apply buttons disabled while the worker runs, the window thread keeps processing events, a failed apply does not persist settings), stage selection without a write claim, **Show All** as inspection only, **Read from mouse**, contrast ratios, font fallback, `Ctrl+Q`/`Escape` and deferred quit.
+- `tests/hardware_probe.cpp` uses the real libudev/libusb backends. It requires a physical Attack Shark mouse, exits with code 77 when none is present and supports a manual `--apply` write test; `--apply` succeeds only when every report is acknowledged and the Report `0xA0` read-back matches. It is opt-in through `-DR1_ENABLE_HARDWARE_TESTS=ON`, so a plain `ctest` run never builds or executes it.
+
+The rollback path is exercised on hardware through a test-only hook compiled with
+`-DR1_ENABLE_FAULT_INJECTION=ON`; the option is refused at configure time in
+Release/MinSizeRel builds, so a shipped binary cannot contain it.
 
 The hardware test does not mock USB traffic. Protocol-only tests exercise pure functions with byte buffers; they do not claim to validate real device communication.
 
@@ -104,7 +119,9 @@ the active seat for the wireless (`1d57:fa60`), wired (`1d57:fa61`) and legacy
 wired (`1d57:fa55`) product IDs, so the GUI can be launched without root. It is
 installed only under system prefixes (`/usr` and `/usr/local`), because udev
 does not read per-user directories; `R1_INSTALL_UDEV_RULES` overrides that
-choice.
+choice. Its destination is `R1_UDEV_RULES_DIR` (`lib/udev/rules.d` by default)
+and deliberately does not follow `CMAKE_INSTALL_LIBDIR`, since udev never reads
+`<prefix>/lib64`.
 
 The icon is installed at `hicolor/512x512/apps`, matching the 512×512 source
 file. A generated `uninstall` target removes exactly the files recorded in
@@ -113,8 +130,16 @@ Distribution packagers can ignore it and use their own manifests.
 
 ## Continuous integration
 
-`.github/workflows/build.yml` builds the project on Ubuntu 24.04 with Qt 6 in two
-jobs: a normal Release build that runs `ctest`, and a second build with
-`-Wall -Wextra` to catch regressions in the code this project controls. The
-hardware probe skips automatically on CI runners because no Attack Shark device
-is attached.
+`.github/workflows/build.yml` builds the project on Ubuntu 24.04 with Qt 6 in
+three jobs:
+
+1. `build` — Release build with `BUILD_TESTING=ON`, running the default `ctest`
+   suite.
+2. `strict` — Debug build with `BUILD_TESTING=ON` and
+   `-Wall -Wextra -Werror`, then `ctest --no-tests=error`, so the test sources
+   are compiled under the same warning policy as the application.
+3. `sanitizers` — Debug build with AddressSanitizer and UndefinedBehaviorSanitizer
+   (`detect_leaks=0`, `halt_on_error=1`) running the default suite.
+
+The hardware probe is opt-in and therefore never built on CI, and the default
+suite never touches a physical device.

@@ -31,12 +31,63 @@ pre-1.0.
   (the mode the official software uses) or in a DPI-driven mode; both now decode
   instead of making a correct write look like a verification failure.
   Verification compares the raw firmware nibble.
+- **Read from mouse** on the Performance page reads the current settings from
+  the device through Report `0xA0` (`hardware::readSettings()`) into a
+  `DeviceSnapshot` and fills the editor with them. `protocol::decodeDpi()` is
+  the inverse of `encodeDpi()` over the 320-step sensor grid; the stored
+  lighting nibble is reported separately when the UI has no entry for it.
+- DPI inputs are snapped to the sensor's real step grid (50 DPI up to 10000,
+  100 DPI above) via `core::snapDpiToSupportedGrid()`, which now runs in
+  `sanitized()`, the settings store, `encodeDpi()` and the DPI report flags.
+  The `DpiSpinBox` snaps typed and stepped values, so the number displayed,
+  the number persisted and the number written to the mouse are identical;
+  `isProtocolValid()` rejects off-grid values and existing configurations are
+  migrated when loaded.
+- Non-Attack-Shark USB devices are refused before any USB call
+  (`ApplyResult::UnsupportedDevice`, `-12`): `isAuthorizedDevice()` guards
+  `applySettings`, `readBattery`, `readSettings`, `UsbSession::open` and the
+  headless helper. `usb_access_stats` counters prove `libusb_open()` and
+  `libusb_claim_interface()` are never reached for a foreign device; the new
+  `r1.authorization` test uses a real foreign mouse and no privileged access.
+- Keyboard access: `Ctrl+Q` quits and `Escape` closes the window. A quit or
+  window close during an Apply or a read is deferred until the operation ends
+  and then completed, so the USB session is never orphaned.
+- New `R1_ENABLE_HARDWARE_TESTS` option (default `OFF`): the physical hardware
+  probe is no longer built or registered unless requested, so a plain `ctest`
+  run never touches the user's mouse.
+- New `R1_ENABLE_FAULT_INJECTION` option (default `OFF`) for the rollback hooks,
+  refused at configure time in Release/MinSizeRel builds.
 
 ### Changed
 - Settings Apply in the GUI runs on a background worker while the Apply buttons
   are disabled and a wait cursor is shown, so the longer ACK/read-back session
   does not freeze the window. The Apply path saves the applied settings only
   after a successful hardware apply and shows the specific failure otherwise.
+  Closing the window, **OK** and **Cancel** no longer persist staged values:
+  only `ApplyResult::Ok` (or a successful **Read from mouse**) updates both the
+  editor's confirmed state and the stored configuration.
+- Clicking a DPI stage now only selects it and shows a neutral hint; the
+  `DPI: N` toast appears exclusively after an apply succeeded, and the active
+  stage is written only by **Apply**.
+- **Show All** is inspection only: entries that are not supported Attack Shark
+  mice are suffixed `— unsupported`, the editor is read-only for them, and
+  Apply/Read keep those paths closed.
+- Muted secondary text now meets WCAG AA (≥ 4.5:1) on the card and window
+  surfaces: `#9099a0` (unselected DPI stage labels, 5.64:1), `#8f979e`
+  (lighting note, 5.52:1) and `#8e959b` (disabled/muted palette text, 5.39:1)
+  replace `#7f868c`, `#6f767c` and `#767c82`.
+- The interface font family is resolved at startup with `QFontInfo`, trying
+  `Open Sans`, `Noto Sans`, `DejaVu Sans` and `Liberation Sans` before falling
+  back to the platform default, instead of requesting a missing family by
+  name; the application font, widget fonts and style sheets use the resolved
+  family.
+- The udev rule is installed under `<prefix>/lib/udev/rules.d` regardless of
+  `CMAKE_INSTALL_LIBDIR`. Previously a distribution building with
+  `-DCMAKE_INSTALL_LIBDIR=lib64` put the rule in `/usr/lib64/udev/rules.d`,
+  where udev never reads it, leaving the mouse root-only.
+- The CI `strict` job now builds with `BUILD_TESTING=ON` (so tests are compiled
+  with `-Wall -Wextra -Werror` too) and runs `ctest`, and a new `sanitizers` job
+  runs the default suite under ASan + UBSan.
 - Hardware validation now records firmware-confirmed reads for all four polling
   rates (125/250/500/1000 Hz), all four LED modes, and boundary DPI stages
   including the mid-range (`10100..12000`) and over-12k flags.
@@ -51,6 +102,24 @@ pre-1.0.
   verification path.
 
 ### Fixed
+- Off-grid DPI values were displayed but encoded as a different step: a request
+  for `12001` was written as the `0x8e` register, which the firmware reports as
+  `12100`, so the UI and the mouse disagreed. Values are snapped down to the
+  sensor grid before display, storage and encoding.
+- Changing a DPI stage, pressing **OK**/closing the window, or a failed Apply
+  could persist values the mouse never accepted; the helper would then re-apply
+  them on the next start. The editor now holds staged values and only
+  `ApplyResult::Ok` (or a successful read) updates the stored configuration.
+- A quit or window close during an Apply could destroy the window while the
+  worker was still writing, leaving the mouse half-configured and the result
+  unhandled. The request is deferred and completed after the operation.
+- **Show All** could select a foreign mouse, and an Apply or battery poll would
+  then detach that device's kernel driver. Every USB entry point now rejects a
+  non-Attack-Shark device before opening it.
+- A `lib64` distribution installed the udev rule where udev never looks, so the
+  mouse stayed root-only.
+- Secondary text below WCAG AA contrast could not be read comfortably on the
+  dark surfaces; the three affected greys were replaced with compliant values.
 - A write session that fails after some reports were already accepted no
   longer leaves the mouse half-configured while reporting that nothing was
   applied. Observed on hardware: an apply interrupted by an ACK timeout had
@@ -81,8 +150,18 @@ pre-1.0.
   evidence, reproduced ACK/read-back logs and the remaining physical-effect
   checks. Corrected the earlier statement that the app never issues
   `GET_FEATURE` (it now does so through Report `0xA0`).
-- Updated `docs/ARCHITECTURE.md` for the write/ACK/read-back flow and
-  background apply worker.
+- Added to `docs/HARDWARE-VALIDATION.md`: the DPI step grid and why the
+  `12001` boundary run stored `12100`, the authorization evidence for a real
+  foreign mouse, the **Read from mouse** path, the install matrix including
+  `-DCMAKE_INSTALL_LIBDIR=lib64`, and the updated opt-in/fault-injection
+  commands.
+- Updated `docs/ARCHITECTURE.md` for the write/ACK/read-back flow, the
+  background apply worker, the read-settings path, the authorization gate, the
+  persistence contract, the three CI jobs and the udev destination.
+- Updated `README.md` and `README.pt-BR.md` for the DPI grid, stage selection
+  versus Apply, **Show All** as inspection only, **Read from mouse**, the
+  apply-confirmed persistence rule, contrast/font fallback and the opt-in
+  hardware tests.
 
 ## [0.1.0-alpha.1] - 2026-12-19
 
