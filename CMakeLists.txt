@@ -105,9 +105,17 @@ option(R1_INSTALL_UDEV_RULES
     "Install the udev rule granting non-root access to the mouse"
     ${R1_INSTALL_UDEV_RULES_DEFAULT})
 
+# udev only ever reads rules from its own directories ($prefix/lib/udev/rules.d
+# and the system ones), never from $prefix/lib64, so the destination must not
+# follow CMAKE_INSTALL_LIBDIR: a distribution building with
+# -DCMAKE_INSTALL_LIBDIR=lib64 would otherwise install a rule that is never
+# loaded.
+set(R1_UDEV_RULES_DIR "lib/udev/rules.d" CACHE STRING
+    "Install directory for the udev rule, relative to the install prefix")
+
 if(R1_INSTALL_UDEV_RULES)
     install(FILES packaging/99-attackshark-r1.rules
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/udev/rules.d
+        DESTINATION ${R1_UDEV_RULES_DIR}
     )
 endif()
 
@@ -126,7 +134,26 @@ if(NOT TARGET uninstall)
     )
 endif()
 
+# Fault injection used to be enabled by compiling with -DR1_ENABLE_FAULT_INJECTION
+# by hand, which made it possible to ship a binary with the hook compiled in.
+# It is a CMake option now and is refused in Release builds, where the hook must
+# never exist.
+option(R1_ENABLE_FAULT_INJECTION
+    "Compile the test-only write-failure injection hook (Debug/RelWithDebInfo only)" OFF)
+if(R1_ENABLE_FAULT_INJECTION)
+    if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+        message(FATAL_ERROR
+            "R1_ENABLE_FAULT_INJECTION is a test hook and must never be part of "
+            "a Release build; configure a Debug build instead.")
+    endif()
+    target_compile_definitions(r1_hardware PRIVATE R1_ENABLE_FAULT_INJECTION)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
+    # Tests that need a physical Attack Shark mouse are opt-in: the default
+    # `ctest` run must never touch the user's hardware.
+    option(R1_ENABLE_HARDWARE_TESTS
+        "Register tests that talk to a physical Attack Shark mouse (opt-in)" OFF)
     add_subdirectory(tests)
 endif()
