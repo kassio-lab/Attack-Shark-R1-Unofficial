@@ -131,6 +131,16 @@ void testPerformanceControls(r1::ui::MainWindow &window)
         CHECK(stage1->isSelected());
         CHECK(!stage2->isSelected());
 
+        // Clicking a stage selects it without claiming a hardware write: no
+        // DPI toast (which means "the mouse confirmed this"), a neutral hint
+        // instead, and the stored active stage is untouched until Apply.
+        auto *titleBar = window.findChild<TitleBar *>();
+        CHECK(titleBar != nullptr);
+        if (titleBar)
+            CHECK(titleBar->statusText().contains(QStringLiteral("press Apply"),
+                                                  Qt::CaseInsensitive));
+        CHECK(window.storedSettingsForTests().activeStage == 2);
+
         auto *arrows = stage1->findChild<StepArrows *>();
         CHECK(arrows != nullptr);
         if (arrows) {

@@ -921,6 +921,13 @@ TitleBar::TitleBar(QWidget *parent)
     m_title->setStyleSheet(QStringLiteral("color: #f1f3f4; background: transparent;"));
     m_title->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
+    m_status = new QLabel(QString(), this);
+    m_status->setObjectName(QStringLiteral("titleStatusLabel"));
+    UiTheme::setFontSpec(m_status, 13, QFont::Normal);
+    m_status->setStyleSheet(QStringLiteral("color: #9099a0; background: transparent;"));
+    m_status->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_status->setVisible(false);
+
     m_battery = new QLabel(QStringLiteral("Battery Info unavailable"), this);
     m_battery->setObjectName(QStringLiteral("batteryLabel"));
     UiTheme::setFontSpec(m_battery, 14, 500);
@@ -939,6 +946,8 @@ TitleBar::TitleBar(QWidget *parent)
     m_closeButton = new TitleBarButton(TitleBarButton::Close, this);
 
     layout->addWidget(m_title, 0, Qt::AlignVCenter);
+    UiTheme::addGap(layout, 14, true, this);
+    layout->addWidget(m_status, 0, Qt::AlignVCenter);
     layout->addStretch(1);
     layout->addWidget(m_battery, 0, Qt::AlignVCenter);
     UiTheme::addGap(layout, 25, true, this);
@@ -986,6 +995,20 @@ void TitleBar::setBatteryText(const QString &text)
 void TitleBar::setBatteryTooltip(const QString &tooltip)
 {
     m_battery->setToolTip(tooltip);
+}
+
+void TitleBar::setStatusText(const QString &text)
+{
+    if (!m_status)
+        return;
+    m_status->setText(text);
+    m_status->setVisible(!text.isEmpty());
+    m_status->updateGeometry();
+}
+
+QString TitleBar::statusText() const
+{
+    return m_status ? m_status->text() : QString();
 }
 
 void TitleBar::setMaximized(bool maximized)

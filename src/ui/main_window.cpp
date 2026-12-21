@@ -1082,8 +1082,14 @@ void MainWindow::onDpiRowSelected(int index)
 {
     if (index < 0 || index >= 6)
         return;
+    // Clicking a stage only selects it, exactly like the other staged editors
+    // on this page. Nothing has been sent to the mouse yet, so no DPI value is
+    // presented as active; the confirmed DPI is shown after a successful Apply.
     applyDpiSelection(index + 1);
-    showDpiToast(m_dpiRows[index]->value());
+    if (m_titleBar)
+        m_titleBar->setStatusText(
+            QStringLiteral("Stage %1 selected — press Apply to write it to the mouse")
+                .arg(index + 1));
 }
 
 void MainWindow::onApplyClicked()
@@ -1141,6 +1147,9 @@ void MainWindow::startApply(const QString &devicePath,
     m_applySettings = settings;
     m_applyProfileName = profileName;
     setApplyControlsEnabled(false);
+    // Any earlier "press Apply" hint is obsolete once a write is in flight.
+    if (m_titleBar)
+        m_titleBar->setStatusText(QString());
     QGuiApplication::setOverrideCursor(Qt::WaitCursor);
 
     const ApplyImplementation implementation = m_applyImplementation;
@@ -1243,6 +1252,8 @@ void MainWindow::onApplyFinished()
     // becomes the persisted state and the value Cancel restores.
     m_appliedSettings = settings;
     m_store.saveDeviceSettings(settings);
+    if (m_titleBar)
+        m_titleBar->setStatusText(QString());
 
     if (!profileName.isEmpty()) {
         applySettingsToUi(settings);
@@ -1619,6 +1630,7 @@ void MainWindow::showDpiToast(int dpi)
 {
     if (!m_dpiToast) {
         m_dpiToast = new QLabel(nullptr);
+        m_dpiToast->setObjectName(QStringLiteral("dpiToast"));
         m_dpiToast->setWindowFlags(Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint);
         m_dpiToast->setStyleSheet(
             QStringLiteral("QLabel{background-color:#1e2022;color:#f2f4f5;"

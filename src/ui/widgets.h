@@ -170,6 +170,10 @@ public:
 
     void setBatteryText(const QString &text);
     void setBatteryTooltip(const QString &tooltip);
+    // Transient helper text next to the title, used for neutral messages such
+    // as "Stage 3 selected — press Apply". An empty string hides it.
+    void setStatusText(const QString &text);
+    QString statusText() const;
     void setMaximized(bool maximized);
 
 signals:
@@ -189,6 +193,7 @@ private:
     void updateBatteryStyle();
 
     QLabel *m_title = nullptr;
+    QLabel *m_status = nullptr;
     QLabel *m_battery = nullptr;
     TitleBarButton *m_minButton = nullptr;
     TitleBarButton *m_maxButton = nullptr;
