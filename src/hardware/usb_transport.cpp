@@ -1,6 +1,8 @@
 #include "hardware/usb_transport.h"
 
+#include "hardware/device_discovery.h"
 #include "hardware/protocol.h"
+#include "hardware/usb_access_stats.h"
 
 #include <libusb-1.0/libusb.h>
 
@@ -99,7 +101,16 @@ OpenStatus UsbSession::open(const UsbLocation &location, uint8_t interfaceNumber
             || descriptor.idProduct != location.productId) {
             continue;
         }
+        // Defence in depth: even if a caller passes a location that was not
+        // checked upstream, refuse to open a handle for anything that is not an
+        // Attack Shark product. Claiming interface 2 detaches the kernel driver,
+        // so opening a foreign mouse would disturb it for no reason.
+        if (!isAuthorizedDevice(UsbLocation{descriptor.idVendor, descriptor.idProduct,
+                                            location.bus, location.address})) {
+            continue;
+        }
 
+        usb_stats::noteOpenAttempt();
         if (libusb_open(device, &opened) == 0)
             break;
         opened = nullptr;
@@ -126,6 +137,7 @@ OpenStatus UsbSession::open(const UsbLocation &location, uint8_t interfaceNumber
         return OpenStatus::InterfaceUnavailable;
     }
     impl_->interfaceClaimed = true;
+    usb_stats::noteInterfaceClaimed();
     return OpenStatus::Ok;
 }
 

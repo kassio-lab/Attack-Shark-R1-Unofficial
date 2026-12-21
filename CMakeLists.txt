@@ -33,6 +33,8 @@ add_library(r1_hardware STATIC
     src/hardware/mouse_controller.h
     src/hardware/protocol.cpp
     src/hardware/protocol.h
+    src/hardware/usb_access_stats.cpp
+    src/hardware/usb_access_stats.h
     src/hardware/usb_transport.cpp
     src/hardware/usb_transport.h
 )

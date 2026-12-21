@@ -5,6 +5,8 @@
 
 #include <QString>
 
+#include <optional>
+
 namespace r1::hardware {
 
 enum class ApplyResult {
@@ -24,6 +26,9 @@ enum class ApplyResult {
     // A write session failed part-way and restoring the previous settings also
     // failed; the device may be in a mixed state.
     RollbackFailed = -11,
+    // The device node does not belong to a supported Attack Shark product
+    // (1d57:fa60/fa61/fa55). Nothing was opened, read or written.
+    UnsupportedDevice = -12,
 };
 
 // How long a caller is willing to wait for another process to release the USB
@@ -40,5 +45,13 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
                           int crossProcessWaitMs = kGuiApplyWaitMs);
 protocol::BatteryReading readBattery(const QString &devnode);
 QString describeApplyResult(ApplyResult result);
+
+// True only for ApplyResult::Ok. Callers persist hardware settings from this
+// predicate alone, so a rolled-back or partially applied session is never
+// stored as if the mouse had accepted it.
+constexpr bool applySucceeded(ApplyResult result)
+{
+    return result == ApplyResult::Ok;
+}
 
 } // namespace r1::hardware

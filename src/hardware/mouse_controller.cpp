@@ -403,6 +403,11 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     const std::optional<UsbLocation> location = resolveUsbLocation(devnode);
     if (!location)
         return ApplyResult::DeviceResolutionFailed;
+    // Refuse anything that is not an Attack Shark unit before taking the
+    // cross-process lock or opening the USB interface: "Show All" can select
+    // another vendor's mouse and opening interface 2 would detach its driver.
+    if (!isAuthorizedDevice(*location))
+        return ApplyResult::UnsupportedDevice;
 
     // Another process (the GUI, or the helper while the GUI is open) may hold
     // the interface for a moment, for example during a background battery read.
@@ -526,6 +531,11 @@ protocol::BatteryReading readBattery(const QString &devnode)
     if (!location)
         return reading;
 
+    // Battery polling runs every 60 s against whatever node is selected. Never
+    // open a foreign device just to read a battery report it does not have.
+    if (!isAuthorizedDevice(*location))
+        return reading;
+
     if (protocol::isWiredProduct(location->productId)) {
         reading.available = true;
         reading.charging = true;
@@ -609,6 +619,9 @@ QString describeApplyResult(ApplyResult result)
         return QStringLiteral("The update stopped part-way and the previous settings "
                               "could not be restored; wake the mouse and apply again "
                               "to bring it to a known state");
+    case ApplyResult::UnsupportedDevice:
+        return QStringLiteral("Not an Attack Shark mouse (expected USB IDs "
+                              "1d57:fa60, 1d57:fa61 or 1d57:fa55); nothing was sent");
     }
     return QStringLiteral("Unknown error");
 }

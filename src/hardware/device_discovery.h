@@ -51,4 +51,15 @@ std::optional<UsbLocation> resolveUsbLocation(const QString &devnode);
 
 bool isAttackSharkVendor(uint16_t vendorId);
 
+// Product IDs the firmware protocol in this project is known to speak:
+// 1d57:fa60 (2.4 GHz receiver), 1d57:fa61 (wired) and 1d57:fa55 (wired,
+// legacy). Anything else is refused before a USB handle is even opened.
+bool isSupportedProduct(uint16_t productId);
+
+// True only for a device this project may write to: Attack Shark vendor and a
+// supported product ID. Every USB entry point checks this, because "Show All"
+// lets the user point the UI at any mouse on the system.
+bool isAuthorizedDevice(const UsbLocation &location);
+bool isAuthorizedDevice(const InputDeviceInfo &device);
+
 } // namespace r1::hardware

@@ -134,13 +134,30 @@ bool isAttackSharkVendor(uint16_t vendorId)
     return vendorId == protocol::kAttackSharkVendorId;
 }
 
+bool isSupportedProduct(uint16_t productId)
+{
+    return productId == protocol::kPidWireless || protocol::isWiredProduct(productId);
+}
+
+bool isAuthorizedDevice(const UsbLocation &location)
+{
+    return isAttackSharkVendor(location.vendorId) && isSupportedProduct(location.productId);
+}
+
+bool isAuthorizedDevice(const InputDeviceInfo &device)
+{
+    return isAttackSharkVendor(device.vendorId) && isSupportedProduct(device.productId);
+}
+
 QList<InputDeviceInfo> enumerateInputDevices(bool allDevices, InputNodeKind nodeKind)
 {
     const auto collect = [allDevices](const QList<RawInputDevice> &rawDevices) {
         QList<InputDeviceInfo> devices;
         devices.reserve(rawDevices.size());
         for (const RawInputDevice &raw : rawDevices) {
-            if (!allDevices && !isAttackSharkVendor(raw.info.vendorId))
+            // Without "Show All", only devices this project can actually talk to
+            // are listed: vendor and product must both be known.
+            if (!allDevices && !isAuthorizedDevice(raw.info))
                 continue;
             devices.append(raw.info);
         }
@@ -166,7 +183,7 @@ QString preferredFrom(const QList<RawInputDevice> &rawDevices)
     QString wireless;
     QString wired;
     for (const RawInputDevice &raw : rawDevices) {
-        if (!isAttackSharkVendor(raw.info.vendorId))
+        if (!isAuthorizedDevice(raw.info))
             continue;
         if (raw.info.productId == protocol::kPidWireless && wireless.isEmpty())
             wireless = raw.info.devnode;

@@ -48,6 +48,28 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    // The helper is normally started by a desktop autostart entry, so it must
+    // never write to a mouse this project does not own. enumerateInputDevices()
+    // already filters by vendor and product; this is the explicit, final guard
+    // so the reason is reported to the user instead of surfacing as a transfer
+    // error from a foreign HID interface.
+    const QList<r1::hardware::InputDeviceInfo> matches =
+        r1::hardware::enumerateInputDevices(false);
+    bool authorized = false;
+    for (const r1::hardware::InputDeviceInfo &candidate : matches) {
+        if (candidate.devnode == devicePath
+            && r1::hardware::isAuthorizedDevice(candidate)) {
+            authorized = true;
+            break;
+        }
+    }
+    if (!authorized) {
+        reportError(QStringLiteral(
+            "Refusing to write to %1: it is not a supported Attack Shark device "
+            "(1d57:fa60, 1d57:fa61 or 1d57:fa55).").arg(devicePath));
+        return 1;
+    }
+
     // No window to keep responsive here, so wait as long as the GUI's
     // background battery read can hold the interface.
     const r1::hardware::ApplyResult outcome = r1::hardware::applySettings(

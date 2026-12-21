@@ -17,6 +17,14 @@ set_tests_properties(r1.ui PROPERTIES
     TIMEOUT 60
 )
 
+add_executable(r1_authorization_tests authorization_tests.cpp)
+target_link_libraries(r1_authorization_tests PRIVATE r1_hardware r1_core)
+add_test(NAME r1.authorization COMMAND r1_authorization_tests)
+set_tests_properties(r1.authorization PROPERTIES
+    LABELS hardware
+    SKIP_RETURN_CODE 77
+)
+
 # This test uses the real libudev/libusb backends and requires a physical
 # Attack Shark mouse. It exits with 77 when no device is present so CTest marks
 # it as skipped instead of failed. Pass --apply to the executable manually to
