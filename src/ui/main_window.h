@@ -87,6 +87,12 @@ public:
     QString lastApplyDialogTextForTests() const { return m_lastApplyDialogText; }
     QString lastReadDialogTitleForTests() const { return m_lastReadDialogTitle; }
     QString lastReadDialogTextForTests() const { return m_lastReadDialogText; }
+    // A quit requested while an operation was in flight is deferred; in test
+    // mode it is only recorded, so this reports that a quit was asked for.
+    bool quitRequestedForTests() const { return m_quitRequested; }
+    bool isQuitDeferredForTests() const { return m_quitAfterApply; }
+    void requestQuitForTests() { onQuitTriggered(); }
+    void requestCloseForTests() { close(); }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -221,6 +227,9 @@ private:
     core::DeviceSettings m_applySettings;
     QString m_applyProfileName;
     bool m_quitAfterApply = false;
+    // Set when a quit was requested in a test (the process must not exit); the
+    // real path calls QApplication::quit() directly.
+    bool m_quitRequested = false;
     // Result and modal dialog of the last finished apply, readable by the test
     // entry point after the watcher has been destroyed.
     hardware::ApplyResult m_lastApplyResult = hardware::ApplyResult::Ok;

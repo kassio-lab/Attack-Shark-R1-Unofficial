@@ -3,9 +3,11 @@
 
 #include <QAbstractSpinBox>
 #include <QAbstractButton>
+#include <QColor>
 #include <QComboBox>
 #include <QEvent>
 #include <QFont>
+#include <QStringList>
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
@@ -29,6 +31,21 @@ int px(int base);
 qreal pxF(qreal base);
 
 QFont makeFont(int pixelSize, int weight = QFont::Normal);
+// Font family actually available on this system: Open Sans, else Noto Sans,
+// else DejaVu Sans, else Liberation Sans, else the platform default.
+QString interfaceFontFamily();
+// Same resolution over an explicit candidate list (test seam).
+QString resolveInterfaceFontFamily(const QStringList &candidates);
+
+// Secondary text colours. Each reaches at least 4.5:1 against both the card
+// (#1e2022) and window (#181a1c) backgrounds, which the previous muted greys
+// (#7f868c, #6f767c, #767c82) did not.
+QString secondaryTextColor(); // #9099a0
+QString mutedTextColor();     // #8f979e
+QString subtleTextColor();    // #8e959b
+QColor cardBackgroundColor();
+QColor windowBackgroundColor();
+
 void setFontSpec(QWidget *widget, int pixelSize, int weight = QFont::Normal);
 QLabel *makeLabel(const QString &text, int pixelSize, int weight,
                   const QString &color, QWidget *parent = nullptr);

@@ -28,6 +28,7 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QTimer>
@@ -175,6 +176,15 @@ void MainWindow::buildUi()
 
     m_titleBar = new TitleBar(root);
     rootLayout->addWidget(m_titleBar);
+
+    // Keyboard access: Ctrl+Q quits (deferring until any in-flight Apply/read
+    // finishes) and Escape closes the window, matching the title bar buttons.
+    auto *quitShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Q")), this);
+    quitShortcut->setObjectName(QStringLiteral("quitShortcut"));
+    connect(quitShortcut, &QShortcut::activated, this, &MainWindow::onQuitTriggered);
+    auto *escapeShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    escapeShortcut->setObjectName(QStringLiteral("escapeShortcut"));
+    connect(escapeShortcut, &QShortcut::activated, this, &QWidget::close);
 
     auto *body = new QWidget(root);
     body->setObjectName(QStringLiteral("body"));
@@ -557,7 +567,7 @@ PageWidget *MainWindow::createPowerPage()
         QStringLiteral("This R1 receiver has no addressable lighting: the mode is "
                        "stored in firmware but the LEDs do not change. It applies to "
                        "X11-family devices."),
-        13, QFont::Normal, QStringLiteral("#6f767c"), card2);
+        13, QFont::Normal, QStringLiteral("#8f979e"), card2);
     colorNote->setObjectName(QStringLiteral("lightingNote"));
     colorNote->setWordWrap(true);
     c2->addWidget(colorNote);
@@ -962,6 +972,19 @@ void MainWindow::closeEvent(QCloseEvent *event)
         return;
     }
 
+    // A write or read is talking to the device. Destroying the window (and the
+    // watcher that owns the UI side of the operation) while the worker still
+    // runs would leave the mouse half-configured and the result unhandled, so
+    // finish the operation first and quit right after.
+    if (m_applyWatcher || m_readWatcher) {
+        event->ignore();
+        m_quitAfterApply = true;
+        if (m_titleBar)
+            m_titleBar->setStatusText(
+                QStringLiteral("Finishing the current operation before quitting\u2026"));
+        return;
+    }
+
     QMainWindow::closeEvent(event);
 }
 
@@ -1287,6 +1310,10 @@ void MainWindow::onReadFinished()
         showReadDialog(true, QStringLiteral("Read failed"),
                        QStringLiteral("Could not read the settings from the mouse. Wake it "
                                       "and try again; nothing was changed."));
+        if (m_quitAfterApply) {
+            m_quitAfterApply = false;
+            onQuitTriggered();
+        }
         return;
     }
 
@@ -1310,6 +1337,11 @@ void MainWindow::onReadFinished()
                       .arg(snapshot->storedColorModeNibble);
     }
     showReadDialog(false, QStringLiteral("Read from mouse"), detail);
+
+    if (m_quitAfterApply) {
+        m_quitAfterApply = false;
+        onQuitTriggered();
+    }
 }
 
 void MainWindow::showReadDialog(bool warning, const QString &title, const QString &text)
@@ -1794,6 +1826,24 @@ void MainWindow::onShowHideTriggered()
 
 void MainWindow::onQuitTriggered()
 {
+    // Quit must never interrupt an in-flight Apply or read: the worker would
+    // keep running with its watcher gone, and a partial write cannot be rolled
+    // back any more. Mark the request and finish when the operation completes.
+    if (m_applyWatcher || m_readWatcher) {
+        m_quitAfterApply = true;
+        if (m_titleBar)
+            m_titleBar->setStatusText(
+                QStringLiteral("Finishing the current operation before quitting\u2026"));
+        return;
+    }
+
+    // Tests drive quit requests with injected implementations; exiting the test
+    // process is never what they are checking, so record the request instead.
+    if (m_applyImplementation || m_readImplementation) {
+        m_quitRequested = true;
+        return;
+    }
+
     if (m_tray)
         m_tray->hide();
     QApplication::quit();
@@ -1812,8 +1862,9 @@ void MainWindow::showDpiToast(int dpi)
         m_dpiToast->setStyleSheet(
             QStringLiteral("QLabel{background-color:#1e2022;color:#f2f4f5;"
                            "border:1px solid #3a3d40;border-radius:8px;"
-                           "padding:10px 18px;font-family:'Open Sans';"
-                           "font-size:14px;font-weight:600;}"));
+                           "padding:10px 18px;font-family:'%1';"
+                           "font-size:14px;font-weight:600;}")
+                .arg(UiTheme::interfaceFontFamily()));
         m_dpiToast->setAlignment(Qt::AlignCenter);
     }
     m_dpiToast->setText(QStringLiteral("DPI: %1").arg(dpi));

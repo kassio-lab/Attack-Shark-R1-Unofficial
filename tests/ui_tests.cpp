@@ -17,8 +17,13 @@
 #include <QTimer>
 #include <QMouseEvent>
 #include <QFile>
+#include <QFontInfo>
 #include <QLineEdit>
+#include <QShortcut>
+#include <QSemaphore>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 namespace {
@@ -710,6 +715,169 @@ void testEmptyDeviceComboExplainsItself(r1::ui::MainWindow &window)
     QCoreApplication::processEvents();
 }
 
+void testContrastAndFontFallback(r1::ui::MainWindow &window)
+{
+    // Contrast: the audit flagged three muted greys below WCAG AA (4.5:1) on
+    // the card/window surfaces. The replacement helpers must reach 4.5:1.
+    const auto luminance = [](const QColor &color) {
+        const auto channel = [](double c) {
+            c /= 255.0;
+            return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(color.red()) + 0.7152 * channel(color.green())
+             + 0.0722 * channel(color.blue());
+    };
+    const auto contrast = [&luminance](const QColor &a, const QColor &b) {
+        const double la = luminance(a);
+        const double lb = luminance(b);
+        return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+    };
+
+    const QColor card = UiTheme::cardBackgroundColor();
+    const QColor windowBg = UiTheme::windowBackgroundColor();
+    const QList<QString> colours = {UiTheme::secondaryTextColor(),
+                                    UiTheme::mutedTextColor(),
+                                    UiTheme::subtleTextColor()};
+    for (const QString &name : colours) {
+        const QColor colour(name);
+        CHECK(colour.isValid());
+        if (!colour.isValid())
+            continue;
+        CHECK(contrast(colour, card) >= 4.5);
+        CHECK(contrast(colour, windowBg) >= 4.5);
+        // The exact values from the audit's replacement palette.
+        CHECK(name != QStringLiteral("#7f868c"));
+        CHECK(name != QStringLiteral("#6f767c"));
+        CHECK(name != QStringLiteral("#767c82"));
+    }
+    CHECK(contrast(QColor(UiTheme::secondaryTextColor()), card) > 5.5);
+    CHECK(contrast(QColor(UiTheme::mutedTextColor()), card) > 5.4);
+
+    // The lighting note on the Power page is the 13 px explanatory text that was
+    // the worst offender; it must use the compliant muted colour now.
+    auto *note = named<QLabel>(&window, "lightingNote");
+    CHECK(note != nullptr);
+    if (note)
+        CHECK(!note->styleSheet().contains(QStringLiteral("#6f767c")));
+
+    // Font fallback: the resolved family must be one Qt can actually provide,
+    // never an unresolvable name that silently substitutes something unreadable.
+    const QString family = UiTheme::interfaceFontFamily();
+    CHECK(!family.isEmpty());
+    CHECK(QFontInfo(QFont(family)).family().compare(family, Qt::CaseInsensitive) == 0);
+    const QList<QString> preferred = {QStringLiteral("Noto Sans"),
+                                      QStringLiteral("DejaVu Sans"),
+                                      QStringLiteral("Liberation Sans")};
+    CHECK(preferred.contains(family) || family == QStringLiteral("Open Sans"));
+    // A candidate list that starts with a missing family must skip to the first
+    // one that resolves instead of returning the missing name.
+    const QString skipped = UiTheme::resolveInterfaceFontFamily(
+        {QStringLiteral("Definitely Not An Installed Font 12345"),
+         QStringLiteral("DejaVu Sans")});
+    CHECK(skipped == QStringLiteral("DejaVu Sans"));
+
+    // Every widget font is the resolved family, so nothing renders with a
+    // silently substituted face.
+    CHECK(window.font().family() == family
+          || window.font().family().compare(family, Qt::CaseInsensitive) == 0);
+}
+
+void testKeyboardShortcutsAndSafeQuit(r1::ui::MainWindow &window)
+{
+    // Ctrl+Q and Escape must be reachable, and a quit requested while an
+    // operation is in flight must be deferred instead of tearing the window
+    // down under the worker.
+    auto *quitShortcut = named<QShortcut>(&window, "quitShortcut");
+    auto *escapeShortcut = named<QShortcut>(&window, "escapeShortcut");
+    CHECK(quitShortcut != nullptr);
+    CHECK(escapeShortcut != nullptr);
+    if (quitShortcut)
+        CHECK(quitShortcut->key() == QKeySequence(QStringLiteral("Ctrl+Q")));
+    if (escapeShortcut)
+        CHECK(escapeShortcut->key() == QKeySequence(Qt::Key_Escape));
+
+    // Test mode: the seam keeps a quit request from exiting the test process.
+    window.setApplyImplementationForTests(
+        [](const QString &, const r1::core::DeviceSettings &) {
+            return r1::hardware::ApplyResult::Ok;
+        });
+    // A quit while idle is recorded (test mode) rather than exiting.
+    window.requestQuitForTests();
+    CHECK(window.quitRequestedForTests());
+    CHECK(!window.isQuitDeferredForTests());
+    window.setApplyImplementationForTests({});
+
+    // A quit while an Apply runs is deferred until the operation completes.
+    r1::core::SettingsStore store;
+    const r1::core::DeviceSettings confirmedBefore = store.loadDeviceSettings();
+    QSemaphore release;
+    window.setApplyImplementationForTests(
+        [&release](const QString &, const r1::core::DeviceSettings &) {
+            release.acquire();
+            return r1::hardware::ApplyResult::Ok;
+        });
+    auto *apply = named<QPushButton>(&window, "performanceApplyButton");
+    CHECK(apply != nullptr);
+    if (apply && quitShortcut) {
+        window.setCurrentPage(0);
+        QCoreApplication::processEvents();
+        apply->click();
+        QCoreApplication::processEvents();
+        CHECK(window.isApplyingForTests());
+        quitShortcut->activated();
+        CHECK(window.isQuitDeferredForTests());
+        // Still running: the worker owns the device and the window must stay.
+        CHECK(window.isApplyingForTests());
+        release.release();
+        QElapsedTimer timer;
+        timer.start();
+        while (window.isApplyingForTests() && timer.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        CHECK(!window.isApplyingForTests());
+        // The deferred quit ran once the operation finished, and the window is
+        // still alive for the caller to destroy at its own pace.
+        CHECK(!window.isQuitDeferredForTests());
+        CHECK(window.quitRequestedForTests());
+    }
+    release.release();
+    window.setApplyImplementationForTests({});
+
+    // A quit while a read runs is deferred too.
+    QSemaphore readRelease;
+    window.setReadImplementationForTests(
+        [&readRelease](const QString &)
+            -> std::optional<r1::hardware::DeviceSnapshot> {
+            readRelease.acquire();
+            return std::nullopt;
+        });
+    auto *read = named<QPushButton>(&window, "readFromMouseButton");
+    CHECK(read != nullptr);
+    if (read) {
+        read->click();
+        QCoreApplication::processEvents();
+        CHECK(window.isReadingForTests());
+        window.requestQuitForTests();
+        CHECK(window.isQuitDeferredForTests());
+        readRelease.release();
+        QElapsedTimer timer;
+        timer.start();
+        while (window.isReadingForTests() && timer.elapsed() < 10000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        CHECK(!window.isReadingForTests());
+        CHECK(!window.isQuitDeferredForTests());
+    }
+    readRelease.release();
+    window.setReadImplementationForTests({});
+
+    // Leave the confirmed state exactly as this test found it.
+    window.setApplyImplementationForTests(
+        [](const QString &, const r1::core::DeviceSettings &) {
+            return r1::hardware::ApplyResult::Ok;
+        });
+    window.runApplyForTests(QStringLiteral("/dev/input/mouse-test"), confirmedBefore);
+    window.setApplyImplementationForTests({});
+}
+
 void testButtonLabelsNotClipped(r1::ui::MainWindow &window)
 {
     // A responsive button must always be wide enough for its caption at every
@@ -826,6 +994,8 @@ int main(int argc, char **argv)
     testShowAllIsInspectionOnly(window);
     testReadFromMouseFillsAndPersists(window);
     testSettingsControls(window, r1::system::autostartEntryPath());
+    testContrastAndFontFallback(window);
+    testKeyboardShortcutsAndSafeQuit(window);
     testButtonLabelsNotClipped(window);
     testTitleBar(window);
     testResponsiveLayout(window);

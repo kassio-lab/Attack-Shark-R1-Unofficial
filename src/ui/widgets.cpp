@@ -6,7 +6,9 @@
 #include <QCoreApplication>
 #include <QEasingCurve>
 #include <QFocusEvent>
+#include <QFontInfo>
 #include <QFontMetricsF>
+#include <QGuiApplication>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -62,6 +64,66 @@ namespace UiTheme {
 
 namespace {
 qreal g_scale = 1.0;
+} // namespace
+
+QString resolveInterfaceFontFamily(const QStringList &candidates)
+{
+    // Open Sans is not installed everywhere. Asking Qt for a family it cannot
+    // provide silently substitutes an arbitrary one, so every candidate is
+    // probed with QFontInfo and the first family Qt can actually resolve wins;
+    // the last resort is the platform default rather than a missing name.
+    for (const QString &candidate : candidates) {
+        if (candidate.isEmpty())
+            continue;
+        const QFont probe(candidate);
+        if (QFontInfo(probe).family().compare(candidate, Qt::CaseInsensitive) == 0)
+            return candidate;
+    }
+    if (!QGuiApplication::instance())
+        return QStringLiteral("Sans Serif");
+    return QFont().defaultFamily();
+}
+
+QString interfaceFontFamily()
+{
+    static const QString family = resolveInterfaceFontFamily({
+        QStringLiteral("Open Sans"),
+        QStringLiteral("Noto Sans"),
+        QStringLiteral("DejaVu Sans"),
+        QStringLiteral("Liberation Sans"),
+    });
+    return family;
+}
+
+QString secondaryTextColor()
+{
+    return QStringLiteral("#9099a0");
+}
+
+QString mutedTextColor()
+{
+    return QStringLiteral("#8f979e");
+}
+
+QString subtleTextColor()
+{
+    return QStringLiteral("#8e959b");
+}
+
+QColor cardBackgroundColor()
+{
+    return Color::CardBg;
+}
+
+QColor windowBackgroundColor()
+{
+    return Color::WindowBg;
+}
+
+} // namespace UiTheme
+
+namespace UiTheme {
+namespace {
 
 void applyButtonStyle(QPushButton *button, int kind)
 {
@@ -78,7 +140,7 @@ void applyButtonStyle(QPushButton *button, int kind)
             "  color: #151719;"
             "  border: none;"
             "  border-radius: %1px;"
-            "  font-family: 'Open Sans';"
+            "  font-family: '%4';"
             "  font-size: %2px;"
             "  font-weight: 600;"
             "  padding: 0px %3px;"
@@ -86,7 +148,7 @@ void applyButtonStyle(QPushButton *button, int kind)
             "QPushButton:hover { background-color: #ffffff; }"
             "QPushButton:pressed { background-color: #dcdfe2; }"
             "QPushButton:disabled { background-color: #45494c; color: #858b90; }")
-                .arg(radius).arg(fontSize).arg(padding);
+                .arg(radius).arg(fontSize).arg(padding).arg(interfaceFontFamily());
         break;
     case 1: // secondary outlined
         style = QStringLiteral(
@@ -95,14 +157,14 @@ void applyButtonStyle(QPushButton *button, int kind)
             "  color: #a3aab0;"
             "  border: 1px solid #3a3d40;"
             "  border-radius: %1px;"
-            "  font-family: 'Open Sans';"
+            "  font-family: '%4';"
             "  font-size: %2px;"
             "  font-weight: 600;"
             "  padding: 0px %3px;"
             "}"
             "QPushButton:hover { border-color: #555b60; color: #e5e8ea; }"
             "QPushButton:pressed { background-color: #2a2d30; }")
-                .arg(radius).arg(fontSize).arg(padding);
+                .arg(radius).arg(fontSize).arg(padding).arg(interfaceFontFamily());
         break;
     case 2: // dark dialog button
         style = QStringLiteral(
@@ -111,14 +173,14 @@ void applyButtonStyle(QPushButton *button, int kind)
             "  color: #e8eaed;"
             "  border: 1px solid #3d4144;"
             "  border-radius: %1px;"
-            "  font-family: 'Open Sans';"
+            "  font-family: '%4';"
             "  font-size: %2px;"
             "  font-weight: 600;"
             "  padding: 0px %3px;"
             "}"
             "QPushButton:hover { background-color: #25282b; border-color: #4d5257; }"
             "QPushButton:pressed { background-color: #2f3336; }")
-                .arg(radius).arg(fontSize).arg(padding);
+                .arg(radius).arg(fontSize).arg(padding).arg(interfaceFontFamily());
         break;
     default: // white dialog button
         style = QStringLiteral(
@@ -127,14 +189,14 @@ void applyButtonStyle(QPushButton *button, int kind)
             "  color: #17191b;"
             "  border: none;"
             "  border-radius: %1px;"
-            "  font-family: 'Open Sans';"
+            "  font-family: '%4';"
             "  font-size: %2px;"
             "  font-weight: 600;"
             "  padding: 0px %3px;"
             "}"
             "QPushButton:hover { background-color: #ffffff; }"
             "QPushButton:pressed { background-color: #dcdfe2; }")
-                .arg(radius).arg(fontSize).arg(padding);
+                .arg(radius).arg(fontSize).arg(padding).arg(interfaceFontFamily());
         break;
     }
     button->setStyleSheet(style);
@@ -180,7 +242,7 @@ qreal pxF(qreal base)
 
 QFont makeFont(int pixelSize, int weight)
 {
-    QFont font(QStringLiteral("Open Sans"));
+    QFont font(interfaceFontFamily());
     font.setPixelSize(qMax(1, qRound(pixelSize * g_scale)));
     font.setWeight(static_cast<QFont::Weight>(weight));
     return font;
@@ -924,7 +986,8 @@ TitleBar::TitleBar(QWidget *parent)
     m_status = new QLabel(QString(), this);
     m_status->setObjectName(QStringLiteral("titleStatusLabel"));
     UiTheme::setFontSpec(m_status, 13, QFont::Normal);
-    m_status->setStyleSheet(QStringLiteral("color: #9099a0; background: transparent;"));
+    m_status->setStyleSheet(QStringLiteral("color: %1; background: transparent;")
+                                .arg(UiTheme::secondaryTextColor()));
     m_status->setAttribute(Qt::WA_TransparentForMouseEvents, true);
     m_status->setVisible(false);
 
@@ -1484,14 +1547,17 @@ void DpiStageRow::setSelected(bool selected)
 
 void DpiStageRow::updateColors()
 {
-    const QString labelColor = m_selected ? QStringLiteral("#b8bfc5") : QStringLiteral("#7f868c");
+    // Unselected stage labels used #7f868c, which is below 4.5:1 on the card
+    // background (#1e2022); secondaryTextColor() reaches 5.64:1 there.
+    const QString labelColor = m_selected ? QStringLiteral("#b8bfc5") : UiTheme::secondaryTextColor();
     const QString valueColor = m_selected ? QStringLiteral("#f3f4f5") : QStringLiteral("#c5cbd0");
     m_label->setStyleSheet(QStringLiteral("color: %1; background: transparent;").arg(labelColor));
     m_spin->setStyleSheet(QStringLiteral(
         "QSpinBox { background: transparent; border: none; color: %1; "
-        "font-family: 'Open Sans'; font-size: %2px; padding: 0px %3px 0px 0px; margin: 0px; "
+        "font-family: '%2'; font-size: %3px; padding: 0px %4px 0px 0px; margin: 0px; "
         "selection-background-color: #3b6ea5; selection-color: #ffffff; }")
             .arg(valueColor)
+            .arg(UiTheme::interfaceFontFamily())
             .arg(UiTheme::px(16))
             .arg(UiTheme::px(2)));
     m_arrows->setSelectedStyle(m_selected);

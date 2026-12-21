@@ -1,5 +1,7 @@
 #include "app/theme.h"
 
+#include "ui/widgets.h"
+
 #include <QApplication>
 #include <QColor>
 #include <QFont>
@@ -29,7 +31,7 @@ const PaletteSpec &darkSpec()
         QColor(232, 234, 237),
         QColor(24, 26, 28),
         QColor(42, 45, 48),
-        QColor(118, 124, 130),
+        QColor(142, 149, 155),
         QColor(59, 110, 165),
     };
     return spec;
@@ -41,7 +43,7 @@ void applyApplicationTheme(QApplication &application)
 {
     application.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
 
-    QFont interfaceFont(QStringLiteral("Open Sans"));
+    QFont interfaceFont(UiTheme::interfaceFontFamily());
     interfaceFont.setPixelSize(14);
     application.setFont(interfaceFont);
 
