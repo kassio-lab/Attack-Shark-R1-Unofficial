@@ -18,6 +18,12 @@ enum class ApplyResult {
     AcknowledgmentTimeout = -7,
     ReadbackFailed = -8,
     VerificationFailed = -9,
+    // A write session failed part-way and the previous settings were restored,
+    // so the mouse is left exactly as it was before the attempt.
+    RolledBack = -10,
+    // A write session failed part-way and restoring the previous settings also
+    // failed; the device may be in a mixed state.
+    RollbackFailed = -11,
 };
 
 // How long a caller is willing to wait for another process to release the USB

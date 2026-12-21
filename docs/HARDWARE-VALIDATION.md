@@ -52,12 +52,12 @@ the physical mouse. Those observations are listed separately as pending.
 | Sleep timer (`0x05[9]`) | Read-back matched `1 min` (default), `2 min` and `30 min` (boundary test) | **User waited ~70 s at 1 min and the mouse did not visibly change state.** The protocol notes describe this byte as a *sleep / light-off* timer, so on a unit with no addressable LED it may have no observable effect; the radio power-down appears to follow the deep-sleep timer instead | `PARCIAL` |
 | Deep sleep timer (`0x05[4..5]`) | Read-back matched `5 min` (default), `35 min` and `40 min` (boundary test) | Radio idle behaviour was observed indirectly all session (the receiver stops answering after idling and returns on physical movement), but the exact deep-sleep interval was not timed | `PARCIAL` |
 | LED / lighting modes | Every mode is accepted and stored by the firmware (`0x00` Off, `0x20` Breathing, `0x30` Neon, `0x40` Color Breathing; `0x10` Static was additionally written with ACK `03 10 50 00 05` and read back `05 0f 01 10 01 58 ff 00 00 02 05 01 6f`) | **No physical effect on this unit.** The user reported no LED change for Neon, Color Breathing, or for Static/red at maximum brightness, which the firmware had just accepted. The official R1 software hides lighting for the same reason: this R1 variant has no addressable lighting (it belongs to the X11 family) | `NÃO FUNCIONA` (hardware limitation, not a code defect) |
-| Full settings Apply + read-back verification | New path sends `0x0C` sync preamble + `0x04` + `0x05` + `0x06`, waits for ACK on each, then verifies all three reports through `0xA0`. Six configurations were applied with `rc=0` in ~1.7–1.9 s each, every field matched an independent read-back, and the GUI Apply click-through succeeded five times in a row with the firmware read-back matching what the GUI selected | Persistence across a real power cycle (unplug/power-off) not tested | `PARCIAL` |
-| Failure handling: reject / ACK timeout | Firmware reject packet observed on hardware; ACK timeout observed through the helper (`rc=1`, result `-7`) when the mouse stopped responding; all result codes have human-readable messages | Read-back-mismatch path (`VerificationFailed`) is unit-tested only; not triggered on hardware | `PARCIAL` |
-| Profiles (`Default`, `Efficiency`, `Workstation`, `Performance`) | Profile overlay logic unit-tested; profile Apply goes through the same verified `applySettings` path used by the verified GUI Apply click-through and saves only after `Ok` | The profile button itself was not clicked on a live desktop in this revision; the shared apply path is hardware-verified | `PARCIAL` |
+| Full settings Apply + read-back verification | New path snapshots the current reports through `0xA0`, sends `0x0C` sync preamble + `0x04` + `0x05` + `0x06`, waits for ACK on each, then verifies all three reports through `0xA0`; any failure after a write restores the snapshot and verifies it. Six configurations were applied with `rc=0` in ~1.7–1.9 s each (1.04 s for the normal path after the snapshot was added), every field matched an independent read-back, and the GUI Apply click-through succeeded five times in a row with the firmware read-back matching what the GUI selected | Persistence across a real power cycle (unplug/power-off) not tested | `PARCIAL` |
+| Failure handling: reject / ACK timeout | Firmware reject packet observed on hardware; ACK timeout observed through the helper (`rc=1`, result `-7`) when the mouse stopped responding; all result codes have human-readable messages | **Partial-write recovery verified on hardware**: a session interrupted by an ACK timeout after `0x04` and `0x05` had been accepted left the mouse half-configured (`700…7800`, 500 Hz, angle/ripple on, key 18 ms, breathing) while the helper reported failure. The controller now snapshots the exact current report bytes before writing and, on any failure after a report was sent, resends them verbatim and confirms the read-back. Injected failures before report 1, 2 and 3 of a 3-report session each ended with the mouse byte-for-byte identical to the pre-session read-back (`-10` RolledBack). Before the first write no rollback is claimed (`-7` as before) | `FUNCIONA` |
+| Profiles (`Default`, `Efficiency`, `Workstation`, `Performance`) | Profile overlay logic unit-tested; profile Apply goes through the same verified `applySettings` path | **GUI profile button clicked on hardware**: choosing `Efficiency` disabled the button, kept the window responsive (92 event-loop ticks), showed `Profile "Efficiency" applied`, wrote the file only on success, and the independent `0xA0` read-back matched (angle/ripple off, key 10 ms, sleep 1, deep 5, 125 Hz) | `FUNCIONA` |
 | Concurrent access (GUI + helper, cross-process lock) | In-process mutex, pending-writer priority for battery reads and the `flock` lock file remain in place. Re-measured after the async change: with another process holding the lock, the helper returned `-4` (DeviceBusy) with the clear message after ~9.1 s instead of a transfer error | The GUI apply worker is confirmed on hardware both not to block the window (146 event-loop ticks) and to complete the apply successfully; a click-through while another tool holds the lock was not performed | `PARCIAL` |
 | Wired USB mode (`1d57:fa61` / `1d57:fa55`) | Report formats and retry rules are covered by unit tests | No wired device available to connect | `NÃO VALIDADA` |
-| Battery percentage, charging and discharge | Earlier revision observed live frames at 100% (decoded, persisted and displayed). During this audit the mouse was often idle/asleep and delivered no battery frames | Charging transition and discharge below 100% not observed | `PARCIAL` |
+| Battery percentage, charging and discharge | Live frames at 100% decoded, persisted and displayed; five consecutive reads this session all returned `available=yes charging=no percent=100` | Charging transition and discharge below 100% not observed (the unit stayed full) | `PARCIAL` |
 | Power-cycle persistence (unplug receiver/mouse or power off) | State survives closing the USB session and `libusb_reset_device` | Real power loss not tested | `NÃO VALIDADA` |
 
 The single `NÃO FUNCIONA` entry is a hardware property of this R1 unit, not a
@@ -303,11 +303,33 @@ post-write verification compares the nibble instead of the UI index. Unit tests
 cover all seven nibbles, the `Static` case including its `-1` UI index, and
 rejection of `0x7` and above.
 
-The end-to-end hardware proof — leave the receiver in `Static`, then run the
-app's apply (which writes `Disabled`) and watch it verify — was prepared but
-could not be executed: the receiver went to sleep before the run and the user
-had left. It is the one remaining hardware item, and it exercises only the
-already unit-tested decoder branch.
+The end-to-end proof was then executed on the physical receiver. The device was
+left in firmware mode `Static` (`0x1`) exactly as the vendor tool leaves it, and
+the app (which writes `Disabled`, nibble `0x0`) was asked to apply the original
+configuration:
+
+```text
+1. write Static:   ACK 03 10 50 00 05 at +65 ms
+                   read-back 05 0f 01 10 01 58 ff 00 00 02 05 01 6f 00 00
+2. app apply:      [attackshark-apply] Settings applied successfully
+                   apply rc=0
+3. final read-back 05 0f 01 00 01 58 00 00 00 02 05 00 60 00 00
+```
+
+Running the same bytes through both decoders shows the fix directly:
+
+```text
+firmware lighting nibble on device: 0x01 (Static)
+OLD decoder accepts it: NO -> verification would fail
+CURRENT decoder accepts it: yes
+  decoded colorModeNibble = 0x01
+  decoded colorMode (UI)  = -1   (no UI entry)
+  sleep/deep/key          = 2/5/10
+```
+
+So a write that the firmware had accepted would previously have been reported to
+the user as an unconfirmed/failed Apply. It now verifies and completes, and the
+original configuration was left on the device.
 
 The sleep timer result is consistent with the protocol notes, which describe
 `0x05[9]` as a sleep / light-off timer: on a unit with no addressable LED the
@@ -323,6 +345,60 @@ the session:
 05 0f 01 00 01 58 00 00 00 02 05 00 60 00 00
 06 09 01 08 f7 00 00 00 00
 ```
+
+## Partial-write defect and rollback
+
+Physical testing exposed a failure mode that matters more than any single
+setting: a write session that stops part-way leaves the mouse **half
+configured** while the application reports that nothing was applied.
+
+Observed on hardware: an apply was attempted while the mouse was drifting to
+sleep. The helper failed with `-7` (ACK timeout) and reported an error, which
+reads as "no change". The firmware read-back showed otherwise —
+
+```text
+0x04  ... 01 01 3f 00 00 10 23 3d 4f 7a b7 ... 03   angle+ripple ON, DPI 700..7800, stage 3
+0x05  05 0f 01 20 11 98 00 00 ff 0e 09 01 df       breathing, sleep 7, deep 25, key 18 ms
+0x06  06 09 01 08 f7 00 00 00 00                    125 Hz (never updated)
+```
+
+`0x04` and `0x05` had been accepted and stored, `0x06` never went out. The user
+saw an error and would reasonably assume the mouse was untouched.
+
+### Fix
+
+`applySettings` now reads the three setting reports through the `0xA0`
+handshake **before** writing anything and keeps their exact bytes. If a session
+fails after at least one setting report was sent, the snapshot is written back
+verbatim and re-read to confirm it. Resending the original bytes matters:
+reconstructing settings from the read-back and re-encoding would be lossy,
+because several DPI steps share one register value and lighting modes with no UI
+entry (`Static`, `StaticDpi`, `BreathingDpi`) would be flattened to `Off`.
+
+A snapshot that could not be read disables the rollback rather than writing
+guessed values, and a session that fails before the first setting report was
+accepted does not claim a rollback, because nothing changed.
+
+### Verification on real hardware
+
+A test-only build (`-DR1_ENABLE_FAULT_INJECTION`, never the shipped binaries)
+forces the session to fail at a chosen point. Each case was run against the
+physical receiver, with the firmware read back independently before and after:
+
+| Injected failure | Helper result | Firmware read-back |
+| --- | --- | --- |
+| before report 3 (`0x04` + `0x05` written) | `-10` RolledBack | byte-for-byte identical to the pre-session state |
+| before report 2 (`0x04` written) | `-10` RolledBack | byte-for-byte identical |
+| before report 1 (nothing written) | `-7` AcknowledgmentTimeout | unchanged; no rollback claimed |
+| no injection (normal apply) | `0` Ok in 1.04 s | byte-for-byte identical to the requested state |
+
+The distinct messages are covered by unit tests: `RolledBack` says the previous
+settings were restored and the mouse is unchanged, `RollbackFailed` says they
+could not be restored and asks the user to apply again to reach a known state.
+
+The same defect explains why the power-cycle test could not proceed: the
+distinctive configuration used for it had been written by that interrupted
+session, which is how it was noticed.
 
 ## Other verified system checks
 

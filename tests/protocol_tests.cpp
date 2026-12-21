@@ -452,6 +452,8 @@ void testApplyResultDescriptions()
         ApplyResult::AcknowledgmentTimeout,
         ApplyResult::ReadbackFailed,
         ApplyResult::VerificationFailed,
+        ApplyResult::RolledBack,
+        ApplyResult::RollbackFailed,
     };
     for (ApplyResult result : results) {
         const QString text = r1::hardware::describeApplyResult(result);
@@ -462,6 +464,18 @@ void testApplyResultDescriptions()
     // The busy message has to tell the user what to do, not just that it failed.
     const QString busy = r1::hardware::describeApplyResult(ApplyResult::DeviceBusy);
     CHECK(busy.contains(QStringLiteral("another"), Qt::CaseInsensitive));
+
+    // A failed apply that was undone has to say the device is unchanged, so
+    // the user does not assume a partial update is still in place; the
+    // opposite case must not claim that.
+    const QString rolledBack = r1::hardware::describeApplyResult(ApplyResult::RolledBack);
+    const QString rollbackFailed =
+        r1::hardware::describeApplyResult(ApplyResult::RollbackFailed);
+    CHECK(rolledBack.contains(QStringLiteral("restored"), Qt::CaseInsensitive));
+    CHECK(rolledBack.contains(QStringLiteral("unchanged"), Qt::CaseInsensitive));
+    CHECK(rollbackFailed.contains(QStringLiteral("could not be restored"),
+                                  Qt::CaseInsensitive));
+    CHECK(rolledBack != rollbackFailed);
 }
 
 } // namespace

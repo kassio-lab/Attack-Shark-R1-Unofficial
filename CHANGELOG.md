@@ -51,6 +51,17 @@ pre-1.0.
   verification path.
 
 ### Fixed
+- A write session that fails after some reports were already accepted no
+  longer leaves the mouse half-configured while reporting that nothing was
+  applied. Observed on hardware: an apply interrupted by an ACK timeout had
+  stored `0x04` and `0x05` but not `0x06`. `applySettings` now snapshots the
+  exact setting-report bytes through `0xA0` before writing and, on any failure
+  after a report was sent, resends them verbatim and re-reads to confirm.
+  Verified on the physical mouse by injecting failures before reports 1, 2 and
+  3: the firmware read-back after each run was byte-for-byte identical to the
+  pre-session state. New `-10` RolledBack and `-11` RollbackFailed results have
+  distinct messages, and a session that fails before the first write still
+  reports the original error without claiming a rollback.
 - The offscreen UI test could write to a physically connected mouse: the
   Settings-page check selected a real discovered device, and a later Apply test
   then used that real path. The Apply test now runs first, while the window still

@@ -206,6 +206,45 @@ WriteStatus sendWiredReport(UsbSession &session, uint16_t reportId,
     return WriteStatus::TransportError;
 }
 
+#ifdef R1_ENABLE_FAULT_INJECTION
+// Test-only seam. A build with R1_ENABLE_FAULT_INJECTION defined (never the
+// shipped binaries) can force a write session to fail just before the Nth
+// setting report, which is how the rollback path is exercised against real
+// firmware without waiting for the mouse to fall asleep at the wrong moment.
+namespace fault_injection {
+
+int &acceptedReports()
+{
+    static int count = 0;
+    return count;
+}
+
+// Armed during the forward writes, disarmed while the snapshot is restored so
+// the recovery itself is never injected.
+bool &armed()
+{
+    static bool value = true;
+    return value;
+}
+
+int limit()
+{
+    static const int value = [] {
+        bool ok = false;
+        const int parsed = qgetenv("R1_FAULT_INJECT_AFTER_REPORTS").toInt(&ok);
+        return ok && parsed >= 0 ? parsed : -1;
+    }();
+    return value;
+}
+
+bool shouldFailBeforeNextReport()
+{
+    return armed() && limit() >= 0 && acceptedReports() >= limit();
+}
+
+} // namespace fault_injection
+#endif
+
 WriteStatus sendSynchronizedReport(UsbSession &session, bool wired,
                                    uint16_t reportId,
                                    const std::vector<uint8_t> &report)
@@ -323,6 +362,32 @@ VerifyStatus verifyAppliedSettings(UsbSession &session, bool wired,
     return VerifyStatus::Ok;
 }
 
+// Exact bytes of the three setting reports as stored in firmware. A rollback
+// resends them verbatim: reconstructing the settings from the read-back and
+// re-encoding would be lossy (several DPI steps share one register value, and
+// lighting modes with no UI entry such as Static would be flattened to Off).
+struct SettingsSnapshot {
+    std::vector<uint8_t> dpi;
+    std::vector<uint8_t> config;
+    std::vector<uint8_t> polling;
+};
+
+bool readSnapshot(UsbSession &session, bool wired, SettingsSnapshot &out)
+{
+    if (!queryFeatureReport(session, wired, 0x06, 9, 1, out.polling))
+        return false;
+    if (!queryFeatureReport(session, wired, 0x05, wired ? 13 : 15, 1, out.config))
+        return false;
+    if (!queryFeatureReport(session, wired, 0x04, wired ? 52 : 56, 1, out.dpi))
+        return false;
+    return true;
+}
+
+bool sameSnapshot(const SettingsSnapshot &a, const SettingsSnapshot &b)
+{
+    return a.polling == b.polling && a.config == b.config && a.dpi == b.dpi;
+}
+
 } // namespace
 
 ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &settings,
@@ -357,6 +422,13 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     if (openStatus != OpenStatus::Ok)
         return ApplyResult::TransferFailed;
 
+    // Snapshot the current firmware state first. The three setting reports are
+    // separate writes, so a session interrupted after some of them (the mouse
+    // falling asleep mid-update is common) would otherwise leave the device
+    // half-configured while the caller reports that nothing was applied.
+    SettingsSnapshot previous;
+    const bool haveSnapshot = readSnapshot(session, wired, previous);
+
     const std::vector<uint8_t> sync = protocol::buildSyncPreambleReport(wired);
     const std::vector<uint8_t> dpi = protocol::buildDpiReport(settings, wired);
     const std::vector<uint8_t> config = protocol::buildConfigReport(
@@ -373,22 +445,75 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
         {protocol::kReportIdConfig, &config},
         {protocol::kReportIdPolling, &polling},
     }};
+    // A setting report was sent to the device. Even a missing ACK does not
+    // mean it was ignored: the firmware may have applied it before going to
+    // sleep, which is how a session can end half-configured.
+    bool settingsSent = false;
+
+    // Undo a partially applied update by resending the exact bytes read before
+    // the session started. If the read-back shows the device is still in the
+    // snapshotted state, nothing was changed and the original failure stands.
+    const auto rollback = [&](ApplyResult failure) {
+        if (!haveSnapshot || !settingsSent)
+            return failure;
+
+        SettingsSnapshot current;
+        if (readSnapshot(session, wired, current) && sameSnapshot(current, previous))
+            return failure;
+
+#ifdef R1_ENABLE_FAULT_INJECTION
+        fault_injection::armed() = false;
+#endif
+        const std::array<std::pair<uint16_t, const std::vector<uint8_t> *>, 3> restore{{
+            {protocol::kReportIdDpi, &previous.dpi},
+            {protocol::kReportIdConfig, &previous.config},
+            {protocol::kReportIdPolling, &previous.polling},
+        }};
+        for (const auto &entry : restore) {
+            if (sendSynchronizedReport(session, wired, entry.first, *entry.second)
+                != WriteStatus::Ok) {
+                return ApplyResult::RollbackFailed;
+            }
+        }
+
+        SettingsSnapshot restored;
+        if (!readSnapshot(session, wired, restored) || !sameSnapshot(restored, previous))
+            return ApplyResult::RollbackFailed;
+        return ApplyResult::RolledBack;
+    };
+
     for (const auto &entry : reports) {
+#ifdef R1_ENABLE_FAULT_INJECTION
+        if (entry.first != protocol::kReportIdSync
+            && fault_injection::shouldFailBeforeNextReport()) {
+            return rollback(ApplyResult::AcknowledgmentTimeout);
+        }
+#endif
         const WriteStatus status =
             sendSynchronizedReport(session, wired, entry.first, *entry.second);
+        if (status != WriteStatus::TransportError
+            && entry.first != protocol::kReportIdSync) {
+            settingsSent = true;
+#ifdef R1_ENABLE_FAULT_INJECTION
+            if (status == WriteStatus::Ok)
+                ++fault_injection::acceptedReports();
+#endif
+        }
         if (status == WriteStatus::Rejected)
-            return ApplyResult::DeviceRejected;
+            return rollback(ApplyResult::DeviceRejected);
         if (status == WriteStatus::Timeout)
-            return ApplyResult::AcknowledgmentTimeout;
+            return rollback(ApplyResult::AcknowledgmentTimeout);
         if (status != WriteStatus::Ok)
-            return ApplyResult::TransferFailed;
+            return rollback(ApplyResult::TransferFailed);
     }
 
+    // Both verification failures come after every report was written, so the
+    // device is in the new state and must be restored before reporting them.
     const VerifyStatus verify = verifyAppliedSettings(session, wired, settings);
     if (verify == VerifyStatus::ReadbackFailed)
-        return ApplyResult::ReadbackFailed;
+        return rollback(ApplyResult::ReadbackFailed);
     if (verify == VerifyStatus::Mismatch)
-        return ApplyResult::VerificationFailed;
+        return rollback(ApplyResult::VerificationFailed);
 
     return ApplyResult::Ok;
 }
@@ -477,6 +602,13 @@ QString describeApplyResult(ApplyResult result)
         return QStringLiteral("Could not read settings back from the mouse to verify them");
     case ApplyResult::VerificationFailed:
         return QStringLiteral("Settings were not confirmed by the mouse (read-back mismatch)");
+    case ApplyResult::RolledBack:
+        return QStringLiteral("The update failed part-way and the previous settings "
+                              "were restored; the mouse is unchanged");
+    case ApplyResult::RollbackFailed:
+        return QStringLiteral("The update stopped part-way and the previous settings "
+                              "could not be restored; wake the mouse and apply again "
+                              "to bring it to a known state");
     }
     return QStringLiteral("Unknown error");
 }
