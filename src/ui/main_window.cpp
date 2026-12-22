@@ -12,6 +12,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFont>
 #include <QFrame>
@@ -201,13 +202,30 @@ MainWindow::MainWindow(const HardwareBackend &backend, QWidget *parent)
     buildUi();
     loadSettings();
     refreshSettingsPageFromStorage();
+    m_connectionKey = connectionKey();
+    if (backend.syncOnStartup) {
+        auto *monitor = new QTimer(this);
+        connect(monitor, &QTimer::timeout, this, [this]() {
+            if (refreshConnection())
+                return;
+            // Wall time also advances while the system is suspended.
+            if (m_refreshDue && QDateTime::currentMSecsSinceEpoch() >= m_refreshDue) {
+                if (m_readWatcher || m_applyWatcher) {
+                    showBattery(QStringLiteral("Wireless · Busy"), m_lastSample);
+                    return;
+                }
+                loadDeviceAndBattery(m_currentDevicePath);
+            }
+        });
+        monitor->start(2000);
+    }
     if (!m_currentDevicePath.isEmpty()) {
         if (backend.syncOnStartup && selectedDeviceIsAuthorized()
             && selectedDevicePath() == m_currentDevicePath) {
             m_initialRead = true;
             startRead(m_currentDevicePath);
         } else {
-            loadDeviceAndBattery(m_currentDevicePath, false);
+            loadDeviceAndBattery(m_currentDevicePath);
         }
     }
     setCurrentPage(0);
@@ -1068,7 +1086,6 @@ void MainWindow::loadSettings()
     // The file may be stale. A startup read replaces this fallback in memory.
     m_appliedSettings = m_store.loadDeviceSettings();
     applySettingsToUi(m_appliedSettings);
-    m_lastKnownBatteryPercent = m_store.lastKnownBatteryPercent();
 
     QString devPath = m_store.loadPreferences().devicePath;
     // Only a supported Attack Shark node may become the active device. If the
@@ -1327,6 +1344,8 @@ void MainWindow::startApply(const QString &devicePath,
 {
     if (m_applyWatcher || m_readWatcher)
         return;
+    if (!m_applyImplementation && refreshConnection())
+        return;
 
     m_applyDevicePath = devicePath;
     m_applySettings = settings;
@@ -1459,15 +1478,19 @@ void MainWindow::onReadFinished()
     setEditingEnabled(true);
     setReadControlsEnabled(true);
     m_readDevicePath.clear();
+    if (!m_quitAfterApply && refreshConnection())
+        return;
     if (initial && !m_quitAfterApply)
-        loadDeviceAndBattery(readPath, false);
+        loadDeviceAndBattery(readPath);
 
     if (!result.ok()) {
         if (m_titleBar)
             m_titleBar->setStatusText(QString());
         if (initial) {
+            m_requiresSnapshot = true;
+            updateDeviceAuthorizationState();
             m_titleBar->setStatusText(
-                QStringLiteral("Showing saved settings — wake the mouse and use Read from mouse"));
+                QStringLiteral("Settings unverified — wake the mouse and use Read from mouse"));
         } else if (result.status == hardware::ReadStatus::Busy) {
             showReadDialog(true, QStringLiteral("Device busy"),
                            QStringLiteral("Another application is using the Attack Shark "
@@ -1490,6 +1513,8 @@ void MainWindow::onReadFinished()
         return;
     }
 
+    m_requiresSnapshot = false;
+    updateDeviceAuthorizationState();
     hardware::DeviceSnapshot snapshot = *result.snapshot;
     if (!snapshot.colorModeRepresentable && snapshot.settings.preservedColorModeNibble < 0
         && snapshot.storedColorModeNibble >= 0) {
@@ -1735,7 +1760,7 @@ void MainWindow::updateDeviceAuthorizationState()
     const bool authorized = selectedDeviceIsAuthorized();
     const bool canWrite = hasDevice && authorized && selectedDevicePath() == m_currentDevicePath;
     const bool busy = m_applyWatcher != nullptr || m_readWatcher != nullptr;
-    setApplyControlsEnabled(canWrite && !busy);
+    setApplyControlsEnabled(canWrite && !busy && !m_requiresSnapshot);
     if (m_readFromMouseButton)
         m_readFromMouseButton->setEnabled(canWrite && !busy);
 
@@ -1840,6 +1865,9 @@ void MainWindow::onSettingsOkClicked()
     if (!chosen.isEmpty() && chosen != previousPath) {
         // Read the new device before allowing edits.
         m_currentDevicePath = chosen;
+        m_connectionKey = connectionKey();
+        m_lastSample.clear();
+        showBattery(QStringLiteral("Reading battery…"), {});
         applySettingsToUi(m_appliedSettings);
         if (selectedDeviceIsAuthorized()) {
             m_initialRead = true;
@@ -1864,22 +1892,60 @@ void MainWindow::onSettingsCancelClicked()
 // Device / battery
 // ---------------------------------------------------------------------------
 
-void MainWindow::loadDeviceAndBattery(const QString &devicePath, bool quiet)
+QString MainWindow::connectionKey() const
+{
+    if (m_currentDevicePath.isEmpty())
+        return {};
+    const auto loc = resolveDeviceLocation(m_currentDevicePath);
+    if (!loc || !hardware::isAuthorizedDevice(*loc))
+        return {};
+    return QStringLiteral("%1:%2:%3:%4").arg(m_currentDevicePath)
+        .arg(loc->productId).arg(loc->bus).arg(loc->address);
+}
+
+bool MainWindow::refreshConnection()
+{
+    const auto key = connectionKey();
+    if (key == m_connectionKey)
+        return false;
+    m_lastSample.clear();
+    m_pendingBatteryPath.clear();
+    m_refreshDue = 0;
+    showBattery(key.isEmpty() ? QStringLiteral("Disconnected")
+                              : QStringLiteral("Reading battery…"), {});
+    if (m_readWatcher || m_applyWatcher)
+        return true;
+    m_connectionKey = key;
+    m_requiresSnapshot = true;
+    populateDevices(m_showAllToggle->isChecked(), m_currentDevicePath);
+    updateDeviceAuthorizationState();
+    if (!key.isEmpty() && selectedDevicePath() == m_currentDevicePath
+        && selectedDeviceIsAuthorized()) {
+        m_initialRead = true;
+        startRead(m_currentDevicePath);
+    } else {
+        m_titleBar->setStatusText(QStringLiteral("Disconnected — settings are offline"));
+    }
+    return true;
+}
+
+void MainWindow::showBattery(const QString &text, const QString &detail)
+{
+    m_batteryTip = text;
+    if (!detail.isEmpty())
+        m_batteryTip += QLatin1Char('\n') + detail;
+    m_titleBar->setBatteryText(text);
+    m_titleBar->setBatteryTooltip(m_batteryTip);
+    if (m_tray)
+        m_tray->setToolTip(QString::fromLatin1(kAppTitle) + QLatin1Char('\n') + m_batteryTip);
+}
+
+void MainWindow::loadDeviceAndBattery(const QString &devicePath)
 {
     m_currentDevicePath = devicePath;
 
-    if (!quiet && m_titleBar)
-        m_titleBar->setBatteryText(QStringLiteral("Reading battery\u2026"));
-
-    if (!m_batteryRefreshTimer) {
-        m_batteryRefreshTimer = new QTimer(this);
-        m_batteryRefreshTimer->setInterval(60000);
-        connect(m_batteryRefreshTimer, &QTimer::timeout, this, [this]() {
-            if (!m_currentDevicePath.isEmpty())
-                loadDeviceAndBattery(m_currentDevicePath, true);
-        });
-    }
-    m_batteryRefreshTimer->start();
+    m_refreshDue = 0;
+    showBattery(QStringLiteral("Reading battery…"), m_lastSample);
 
     // A read can legitimately take several seconds while the mouse is asleep
     // (the transport retries for a while before giving up). Waiting for it here
@@ -1895,6 +1961,7 @@ void MainWindow::loadDeviceAndBattery(const QString &devicePath, bool quiet)
 
 void MainWindow::startBatteryRead(const QString &devicePath)
 {
+    m_batteryKey = connectionKey();
     m_batteryWatcher = new QFutureWatcher<hardware::protocol::BatteryReading>(this);
     connect(m_batteryWatcher, &QFutureWatcher<hardware::protocol::BatteryReading>::finished,
             this, &MainWindow::onBatteryReady);
@@ -1924,50 +1991,60 @@ void MainWindow::onBatteryReady()
         return;
     }
 
-    if (!battery.available) {
-        // A cached percentage is not a live reading after a disconnect.
-        if (m_titleBar) {
-            m_titleBar->setBatteryText(QStringLiteral("Battery Info unavailable"));
-            if (m_lastKnownBatteryPercent >= 0) {
-                m_titleBar->setBatteryTooltip(
-                    QStringLiteral("Last known battery: %1%").arg(m_lastKnownBatteryPercent));
-            } else {
-                m_titleBar->setBatteryTooltip(
-                    QStringLiteral("No battery report received from the device yet"));
-            }
-        }
+    if (m_batteryKey != connectionKey() || m_batteryKey != m_connectionKey) {
+        refreshConnection();
         return;
     }
 
-    if (battery.charging) {
-        if (battery.percent >= 0) {
-            const QString text = QStringLiteral("Charging: %1%").arg(battery.percent);
-            if (m_titleBar) {
-                m_titleBar->setBatteryText(text);
-                m_titleBar->setBatteryTooltip(text);
-            }
-            m_lastKnownBatteryPercent = battery.percent;
-            m_store.setLastKnownBatteryPercent(battery.percent);
-        } else if (m_titleBar) {
-            m_titleBar->setBatteryText(QStringLiteral("Charging via USB"));
-            if (m_lastKnownBatteryPercent >= 0) {
-                m_titleBar->setBatteryTooltip(
-                    QStringLiteral("Last known battery: %1%").arg(m_lastKnownBatteryPercent));
-            } else {
-                m_titleBar->setBatteryTooltip(
-                    QStringLiteral("Battery percentage is not reported while charging via USB"));
-            }
-        }
+    using Status = hardware::protocol::BatteryStatus;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    m_refreshDue = now + 60000;
+    switch (battery.status) {
+    case Status::Wired:
+        m_refreshDue = 0;
+        showBattery(QStringLiteral("USB · Battery unavailable"),
+                    QStringLiteral("USB connected. Charge state and level not reported."));
+        return;
+    case Status::Busy:
+        m_refreshDue = now + 3000;
+        showBattery(QStringLiteral("Wireless · Busy"), m_lastSample);
+        return;
+    case Status::Timeout:
+        showBattery(QStringLiteral("Wireless · No battery data"),
+                    QStringLiteral("No battery frame. Mouse may be asleep.\n") + m_lastSample);
+        return;
+    case Status::InvalidFrame:
+        showBattery(QStringLiteral("Invalid battery report"), m_lastSample);
+        return;
+    case Status::Error:
+        showBattery(QStringLiteral("Battery read failed"), m_lastSample);
+        return;
+    case Status::Unavailable:
+        showBattery(QStringLiteral("Battery unavailable"), m_lastSample);
+        return;
+    case Status::Live:
+        break;
+    }
+    if (!battery.available || battery.percent < 0 || battery.percent > 100
+        || now - battery.receivedMs >= 60000 || now < battery.receivedMs) {
+        showBattery(QStringLiteral("Battery unavailable"), m_lastSample);
+        m_refreshDue = now + 3000;
         return;
     }
-
-    const QString text = QStringLiteral("Battery: %1%").arg(qMax(0, battery.percent));
-    if (m_titleBar) {
-        m_titleBar->setBatteryText(text);
-        m_titleBar->setBatteryTooltip(text);
-    }
-    m_lastKnownBatteryPercent = battery.percent;
-    m_store.setLastKnownBatteryPercent(battery.percent);
+    m_refreshDue = battery.receivedMs + 60000;
+    const auto time = QDateTime::fromMSecsSinceEpoch(battery.receivedMs).toString(Qt::ISODate);
+    const auto raw = QByteArray(reinterpret_cast<const char *>(battery.frame.data()), 5);
+    m_lastSample = QStringLiteral("Last report: %1% at %2\n%3")
+        .arg(battery.percent).arg(time, QString::fromLatin1(raw.toHex(' ')));
+    if (battery.frame[1] == 0x10)
+        m_lastSample += QStringLiteral("\nReported level: %1/10").arg(battery.percent / 10);
+    const auto text = battery.charging ? QStringLiteral("Charging: %1%")
+                                       : QStringLiteral("Wireless: %1%");
+    showBattery(text.arg(battery.percent), m_lastSample
+        + (!battery.chargeKnown ? QStringLiteral("\nCharge state unknown") : QString()));
+    // Legacy cache has neither device identity nor time. Never display it.
+    if (m_store.lastKnownBatteryPercent() != battery.percent)
+        m_store.setLastKnownBatteryPercent(battery.percent);
 }
 
 // ---------------------------------------------------------------------------
@@ -1990,7 +2067,7 @@ void MainWindow::setupSystemTray()
 
     m_tray = new QSystemTrayIcon(this);
     m_tray->setIcon(QIcon(QStringLiteral(":/images/assets/mouse.png")));
-    m_tray->setToolTip(QString::fromLatin1(kAppTitle));
+    m_tray->setToolTip(QString::fromLatin1(kAppTitle) + QLatin1Char('\n') + m_batteryTip);
     m_tray->setContextMenu(m_trayMenu);
     connect(m_tray, &QSystemTrayIcon::activated, this, &MainWindow::onTrayActivated);
     m_tray->show();

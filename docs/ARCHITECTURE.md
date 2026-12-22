@@ -74,7 +74,7 @@ The current implementation is organized by responsibility rather than by histori
 5. `protocol::buildSyncPreambleReport()`, `buildDpiReport()`, `buildConfigReportFromRaw()` and `buildPollingReport()` create exact-length reports (`0x0C`, `0x04`, `0x05`, `0x06`). Report `0x05` is built from the raw snapshot so only documented fields (lighting nibble, deep sleep, sleep half-minutes and key response) change and the checksum is recalculated; bytes whose semantics are undocumented, including bytes 6..8, stay verbatim instead of being guessed.
 6. The reports are written with libusb control transfers (`SET_FEATURE`, request `0x09`, type `0x21`). On wireless, each write must be followed by its Interrupt-IN ACK `03 10 50 <status> <id>`; a non-zero status is a rejection and a missing ACK is a timeout.
 
-   On wired hardware (not available for testing here) the reference behavior is up to five attempts with a 200 ms settle delay after an accepted transfer.
+   Wired writes use up to five attempts with a 200 ms settle delay after an accepted transfer. On FA61, the `0xA0` preparation length is echoed in the reply header. Request 52/13 bytes from the first attempt for `0x04`/`0x05`, including verification and rollback. FA55 retains its legacy sequence.
 7. The controller reads `0x06`, `0x05` and `0x04` back through the Report `0xA0` permission handshake and verifies the decoded values before returning `ApplyResult::Ok`. It preserves the captured unused fields and colour table of `0x04` and compares the complete `0x04` and `0x05` bytes. A failed rollback leaves the state uncertain. Re-read before recovery.
 
 ### Reading settings from the mouse
@@ -87,10 +87,11 @@ The current implementation is organized by responsibility rather than by histori
 ### Reading battery state
 
 1. `hardware::readBattery()` resolves the input node.
-2. Wired product IDs return an immediate charging state without a percentage.
+2. Wired IDs indicate USB connectivity only. Charge state and percentage are unknown.
 3. Wireless devices are opened on interface 2 and polled on interrupt endpoint `0x83`.
 4. `protocol::decodeBatteryFrame()` recognizes the documented R1/X6 and X11 frame formats. Invalid or unrelated frames are ignored.
-5. The controller waits for the configured number of valid frames and returns the latest reading.
+5. Up to 16 interrupt reads (500 ms each) collect up to two valid frames. A matching level-only frame cannot erase charge information in the same acquisition. A pending writer has priority.
+6. The GUI checks node, PID, bus and address every two seconds. New connections invalidate the sample and trigger a fresh snapshot. The title and tray use the sample time and bytes. `lastBatteryPercent` has no timestamp or identity and is never a display source.
 
 ### Persistence
 

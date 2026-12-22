@@ -1,5 +1,43 @@
 # Hardware validation
 
+## FA61 and battery follow-up, 2026-12-22
+
+This session supersedes the wired limitations in the historical notes below.
+The FA61 (Beken 1.03) interface 2 descriptor declares 8-bit Feature counts
+51/12/8/5/7 for IDs `04/05/06/0c/a0`, plus the report ID. Interrupt IN
+`83` has a 16-byte maximum packet (64 on FA60). At 14:14:41 local time:
+
+| SET_FEATURE 03a0 prefix | GET_FEATURE after `a0 01` | Length | Checksum |
+|---|---|---:|---|
+| `a0 05 0f` | `05 0f 01` | 13 | `00 40` |
+| `a0 05 0d` | `05 0d 01` | 13 | `00 40` |
+| `a0 04 38` | `04 38 01` | 52 | `0f 65` |
+| `a0 04 34` | `04 34 01` | 52 | `0f 65` |
+
+Only byte 1 changed. The old snapshot decoded but both report builders
+refused the echoed lengths before sending the preamble. Using the HID length
+in every FA61 query fixed this without changing checksums or write validation.
+Across 16 changes and 16 restores, all 32 sets transferred `0c/04/05/06`
+at 6/52/13/9 bytes. There were 27 preamble STALLs recovered by the existing
+bounded retries. Wired success requires read-back; no wireless ACK is assumed.
+Each change and restore was checked in another USB session. Tests covered
+1250 DPI, all six stage selections (2 as baseline), all four polling settings,
+each filter separately, 8 ms and all four profiles. The operator confirmed
+cursor speed changes and GUI read/apply. Actual wired polling, debounce and
+filter effects were not independently measured. The CLI restored the baseline
+after a GUI profile test. Payloads persisted across the switch to FA60.
+Rollback on a corrupt wired read-back was exercised with simulated transport.
+
+FA60 interrupt IN `83`: six `03 10 40 01 0a` frames from 14:24:12.245
+to 14:24:22.245 at two-second intervals. Passive HID observation showed
+zero frames in 12 seconds with the switch off and five identical frames
+in 10 seconds after power-on. The last was at 14:26:23.277 (UTC−03).
+The reported level was 10/10, charging flag clear. No `03 10 60` frame or
+charge transition was observed. `40` uses state/level at offsets 3/4;
+`60` uses offset 3 for level and provides no confirmed charging state.
+The level × 10 mapping does not establish physical capacity or thresholds.
+No battery frame was seen during a short wired listen.
+
 ## Follow-up on the wireless R1, 2026-12-22
 
 The older sessions below are historical. The KDE launcher resolved to the

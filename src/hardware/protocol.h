@@ -52,10 +52,16 @@ struct WriteAck {
     bool success = false;
 };
 
+enum class BatteryStatus { Unavailable, Wired, Busy, Error, Timeout, InvalidFrame, Live };
+
 struct BatteryReading {
     bool available = false;
     bool charging = false;
     int percent = -1;
+    BatteryStatus status = BatteryStatus::Unavailable;
+    bool chargeKnown = false;
+    int64_t receivedMs = 0;
+    std::array<uint8_t, 5> frame{};
 };
 
 // Fields read back from Feature Report 0x05. The firmware stores a lighting

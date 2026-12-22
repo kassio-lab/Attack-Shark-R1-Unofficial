@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <QFileInfo>
+#include <QDateTime>
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -265,9 +266,9 @@ bool queryFeatureReport(UsbSession &session, bool wired, uint8_t targetReportId,
     const auto &settle = wired ? kWiredSettleMs : kWirelessSettleMs;
     const int retryBackoffMs = wired ? 40 : 50;
 
-    // The Windows software advertises 0x38/0x0F on the first attempts even
-    // when the wired target report is shorter; the final attempt uses the
-    // target's actual length.
+    // FA61 echoes prep[2] in the header even for a shorter GET. Always ask
+    // for its HID length, including during verification and rollback. Keep
+    // the existing fallback sequence for the untested legacy FA55.
     const int wireLength = targetReportId == 0x05
                                ? 0x0F
                                : (targetReportId == 0x04 ? 0x38 : targetLength);
@@ -277,7 +278,8 @@ bool queryFeatureReport(UsbSession &session, bool wired, uint8_t targetReportId,
             sleepMilliseconds(retryBackoffMs);
 
         const uint8_t prepLength = static_cast<uint8_t>(
-            attempt == 4 ? targetLength : wireLength);
+            session.productId() == protocol::kPidWired || attempt == 4
+                ? targetLength : wireLength);
         const std::array<uint8_t, 8> prep = protocol::buildQueryPrepReport(
             targetReportId, prepLength, argument);
         if (!session.sendFeatureReport(protocol::kReportIdQueryPrep, prep.data(),
@@ -467,7 +469,7 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     const std::vector<uint8_t> config =
         protocol::buildConfigReportFromRaw(previous.config, settings, wired);
     if (config.empty() || dpi.empty())
-        return ApplyResult::ReadbackFailed;
+        return ApplyResult::SnapshotFormatInvalid;
     if (expectedState
         && (previous.polling != protocol::buildPollingReport(expectedState->pollingRate)
             || previous.config != protocol::buildConfigReportFromRaw(previous.config, *expectedState, wired)
@@ -550,7 +552,7 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     // device is in the new state and must be restored before reporting them.
     const VerifyStatus verify = verifyAppliedSettings(session, wired, settings, config, dpi);
     if (verify == VerifyStatus::ReadbackFailed)
-        return rollback(ApplyResult::ReadbackFailed);
+        return rollback(ApplyResult::VerificationReadFailed);
     if (verify == VerifyStatus::Mismatch)
         return rollback(ApplyResult::VerificationFailed);
 
@@ -559,6 +561,7 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
 
 protocol::BatteryReading readBattery(const QString &devnode)
 {
+    using protocol::BatteryStatus;
     protocol::BatteryReading reading;
 
     const std::optional<UsbLocation> location = resolveUsbLocation(devnode);
@@ -571,9 +574,7 @@ protocol::BatteryReading readBattery(const QString &devnode)
         return reading;
 
     if (protocol::isWiredProduct(location->productId)) {
-        reading.available = true;
-        reading.charging = true;
-        reading.percent = -1;
+        reading.status = BatteryStatus::Wired;
         return reading;
     }
 
@@ -581,10 +582,13 @@ protocol::BatteryReading readBattery(const QString &devnode)
     // user is waiting for a click to finish, whereas a battery refresh can be
     // retried on the next timer tick. Check before blocking on the mutex and
     // again between interrupt reads.
+    reading.status = BatteryStatus::Busy;
     if (pendingWriters().load() > 0)
         return reading;
 
-    std::lock_guard<std::mutex> guard(deviceMutex());
+    std::unique_lock<std::mutex> guard(deviceMutex(), std::try_to_lock);
+    if (!guard.owns_lock())
+        return reading;
 
     // Do not queue behind a write happening in another process: a battery
     // refresh is best-effort and can be retried on the next timer tick.
@@ -593,31 +597,48 @@ protocol::BatteryReading readBattery(const QString &devnode)
         return reading;
 
     UsbSession session;
+    reading.status = BatteryStatus::Error;
     if (session.open(*location, protocol::kControlInterface) != OpenStatus::Ok)
         return reading;
 
+    reading.status = BatteryStatus::Timeout;
     int validFrames = 0;
     for (int attempt = 0;
          attempt < protocol::kBatteryMaxAttempts
          && validFrames < protocol::kBatteryRequiredFrames;
          ++attempt) {
-        if (pendingWriters().load() > 0)
+        if (pendingWriters().load() > 0) {
+            if (!reading.available)
+                reading.status = BatteryStatus::Busy;
             break;
+        }
         uint8_t buffer[protocol::kBatteryPacketSize] = {};
         int bytesRead = 0;
         const InterruptStatus status = session.readInterrupt(
             protocol::kBatteryEndpoint, buffer, protocol::kBatteryPacketSize,
             protocol::kBatteryTransferTimeoutMs, bytesRead);
-        if (status == InterruptStatus::Error)
-            break;
+        if (status == InterruptStatus::Error) {
+            reading = {};
+            reading.status = BatteryStatus::Error;
+            return reading;
+        }
         if (bytesRead < protocol::kBatteryMinPacketLength)
             continue;
 
         const std::optional<protocol::BatteryReading> frame =
             protocol::decodeBatteryFrame(buffer, bytesRead);
         if (frame) {
-            reading = *frame;
+            // A level-only 0x60 does not supersede the charging status of
+            // a matching 0x40 from this same short acquisition.
+            if (!(reading.chargeKnown && frame->frame[2] == 0x60
+                  && reading.percent == frame->percent)) {
+                reading = *frame;
+                reading.receivedMs = QDateTime::currentMSecsSinceEpoch();
+            }
             ++validFrames;
+        } else if (!reading.available && buffer[0] == 3 && buffer[1] == 0x10
+                   && (buffer[2] == 0x40 || buffer[2] == 0x60)) {
+            reading.status = BatteryStatus::InvalidFrame;
         }
     }
     return reading;
@@ -778,8 +799,11 @@ QString describeApplyResult(ApplyResult result)
     case ApplyResult::AcknowledgmentTimeout:
         return QStringLiteral("Mouse did not acknowledge the settings — wake the mouse and try again");
     case ApplyResult::ReadbackFailed:
-        return QStringLiteral("Could not read the current settings from the mouse to prepare "
-                              "or verify the update");
+        return QStringLiteral("Pre-write snapshot: USB query or validation of 0x06/05/04 failed. No settings sent");
+    case ApplyResult::SnapshotFormatInvalid:
+        return QStringLiteral("Pre-write snapshot: incompatible 0x04 or 0x05 header or fields. No settings sent");
+    case ApplyResult::VerificationReadFailed:
+        return QStringLiteral("Post-write verification: could not read the settings back");
     case ApplyResult::VerificationFailed:
         return QStringLiteral("Settings were not confirmed by the mouse (read-back mismatch)");
     case ApplyResult::RolledBack:

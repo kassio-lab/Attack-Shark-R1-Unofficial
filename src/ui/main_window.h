@@ -159,8 +159,11 @@ private:
     void updateMouseImages();
     void adjustCardHeights();
 
-    void loadDeviceAndBattery(const QString &devicePath, bool quiet = false);
+    void loadDeviceAndBattery(const QString &devicePath);
     void startBatteryRead(const QString &devicePath);
+    void showBattery(const QString &text, const QString &detail);
+    QString connectionKey() const;
+    bool refreshConnection();
     void loadSettings();
     // Persists only application preferences (selected device, Show All, tray,
     // autostart). Hardware settings are stored exclusively after a confirmed
@@ -252,6 +255,7 @@ private:
     QFutureWatcher<hardware::ReadResult> *m_readWatcher = nullptr;
     QString m_readDevicePath;
     bool m_initialRead = false;
+    bool m_requiresSnapshot = false;
     core::DeviceSettings m_lastSnapshotSettings;
     bool m_lastSnapshotColorRepresentable = true;
     int m_lastSnapshotColorNibble = 0;
@@ -278,9 +282,12 @@ private:
     hardware::ApplyResult m_lastApplyResult = hardware::ApplyResult::Ok;
     QString m_lastApplyDialogTitle;
     QString m_lastApplyDialogText;
-    QTimer *m_batteryRefreshTimer = nullptr;
     QString m_pendingBatteryPath;
-    int m_lastKnownBatteryPercent = -1;
+    QString m_connectionKey;
+    QString m_batteryKey;
+    QString m_lastSample;
+    QString m_batteryTip;
+    qint64 m_refreshDue = 0;
 
     QSystemTrayIcon *m_tray = nullptr;
     QMenu *m_trayMenu = nullptr;

@@ -52,6 +52,7 @@ public:
     OpenStatus open(const UsbLocation &location, uint8_t interfaceNumber);
     void close();
     bool isOpen() const;
+    uint16_t productId() const { return productId_; }
 
     // Sends one SET_FEATURE control transfer without waiting for an ACK.
     bool sendFeatureReport(uint16_t reportId, const uint8_t *data, std::size_t length);
@@ -65,6 +66,7 @@ public:
                                   int timeoutMs, int &bytesRead);
 
 private:
+    uint16_t productId_ = 0;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

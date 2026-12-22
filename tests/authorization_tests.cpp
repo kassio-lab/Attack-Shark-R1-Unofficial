@@ -239,8 +239,9 @@ void testAuthorizedDeviceUsesSimulatedTransport()
         });
 
     const protocol::BatteryReading wiredBattery = readBattery(wiredNode);
-    CHECK(wiredBattery.available);
-    CHECK(wiredBattery.charging);
+    CHECK(!wiredBattery.available);
+    CHECK(!wiredBattery.charging);
+    CHECK(wiredBattery.status == protocol::BatteryStatus::Wired);
     CHECK(wiredBattery.percent == -1);
     CHECK(fake->openCalls.load() == 0);
 
@@ -259,8 +260,9 @@ void testReceiverRoundTrip()
     using Bytes = std::vector<uint8_t>;
     const QString node = QStringLiteral("/simulated/r1");
     SeamGuard guard;
-    setUsbLocationResolverForTests([](const QString &) {
-        return UsbLocation{0x1d57, 0xfa60, 1, 1};
+    uint16_t pid = protocol::kPidWireless;
+    setUsbLocationResolverForTests([&](const QString &) {
+        return UsbLocation{0x1d57, pid, 1, 1};
     });
     // Real receiver contents, including the user's custom third stage.
     const auto bytes = [](const char *hex) {
@@ -284,6 +286,7 @@ void testReceiverRoundTrip()
         CHECK(id == (0x300 | data[0]));
         if (id == protocol::kReportIdQueryPrep) {
             query = data[1];
+            CHECK(data[2] == reports.at(query).size());
             return n == 8 && reports.count(query) && data[2] == reports.at(query).size();
         }
         pending = data[0];
@@ -291,7 +294,7 @@ void testReceiverRoundTrip()
         if (pending != 12)
             reports.at(pending).assign(data, data + n);
         if (pending == 4 && corrupt) {
-            reports[4][55] ^= 1;
+            reports[4].back() ^= 1;
             corrupt = false;
         }
         return true;
@@ -318,6 +321,20 @@ void testReceiverRoundTrip()
         return InterruptStatus::Data;
     };
     setUsbTestTransportForTests(transport);
+    CHECK(readBattery(node).status == protocol::BatteryStatus::Timeout);
+    const auto ackReader = transport->readInterrupt;
+    int frames = 0;
+    transport->readInterrupt = [&](uint8_t ep, uint8_t *out, int, int, int &count) {
+        CHECK(ep == 0x83);
+        const Bytes packet = frames++ == 0 ? Bytes{3,16,64,3,8} : Bytes{3,16,96,8,0};
+        std::copy(packet.begin(), packet.end(), out);
+        count = 5;
+        return InterruptStatus::Data;
+    };
+    const auto sample = readBattery(node);
+    CHECK(frames == 2 && sample.available && sample.receivedMs > 0);
+    CHECK(sample.percent == 80 && sample.charging && sample.chargeKnown);
+    transport->readInterrupt = ackReader;
     auto read = readSettings(node);
     CHECK(read.ok());
     if (!read.ok())
@@ -348,6 +365,21 @@ void testReceiverRoundTrip()
     reports[4][50] ^= 1;
     CHECK(applySettings(node, stale) == ApplyResult::ReadbackFailed);
     CHECK(sent.empty());
+    reports = original;
+    pid = protocol::kPidWired;
+    reports[4].resize(52);
+    reports[5].resize(13);
+    CHECK(applySettings(node, stale) == ApplyResult::SnapshotFormatInvalid);
+    CHECK(sent.empty());
+    reports[4][1] = 52;
+    reports[5][1] = 13;
+    CHECK(applySettings(node, stale, 0, &current) == ApplyResult::Ok);
+    CHECK(sent == Bytes({12, 4, 5, 6}));
+    CHECK(reports[4][24] == 2);
+    const auto wired = reports;
+    corrupt = true;
+    CHECK(applySettings(node, current) == ApplyResult::RolledBack);
+    CHECK(reports == wired);
 }
 
 // Directly exercises the headless helper's final guard and its user-facing

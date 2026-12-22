@@ -30,6 +30,8 @@ enum class ApplyResult {
     // (1d57:fa60/fa61/fa55). Nothing was opened, read or written.
     UnsupportedDevice = -12,
     DeviceStateChanged = -13,
+    SnapshotFormatInvalid = -14,
+    VerificationReadFailed = -15,
 };
 
 // How long a caller is willing to wait for another process to release the USB

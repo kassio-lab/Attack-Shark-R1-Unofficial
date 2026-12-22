@@ -8,6 +8,13 @@ pre-1.0.
 
 ## [Unreleased]
 
+### USB and battery fixes
+- Request the actual HID report lengths from FA61 during snapshot, verification
+  and recovery. Distinguish snapshot format failures from post-write read errors.
+- Show timestamped wireless samples in the title bar tooltip and tray. Clear
+  stale data on connection changes. USB alone no longer implies charging,
+  and state `02` alone no longer implies 100%.
+
 ### Added
 - Wireless feature writes now wait for the receiver's Interrupt-IN
   acknowledgment `03 10 50 <status> <id>` after every report, ignoring

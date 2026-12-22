@@ -1005,7 +1005,6 @@ TitleBar::TitleBar(QWidget *parent)
     UiTheme::setResponsiveHeight(m_battery, 26);
     m_battery->setAlignment(Qt::AlignCenter);
     updateBatteryStyle();
-    m_battery->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
     auto *separator = new QFrame(this);
     UiTheme::setResponsiveSize(separator, 1, 28);

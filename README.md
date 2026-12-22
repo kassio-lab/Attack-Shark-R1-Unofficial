@@ -29,8 +29,8 @@ The current codebase is an independent implementation organized around dedicated
 - Discovers Attack Shark devices by USB vendor ID (`0x1d57`), including wireless (`fa60`), wired (`fa61`) and the older wired ID (`fa55`).
 - Prefers the wired interface when the cable is connected and offers manual device selection, refresh and **Show All**.
 - Decodes Attack Shark R1/X6 battery frames (`03 10 40`, `03 10 60`) and the X11 frame format (`03 55 40 01`).
-- Shows battery percentage in the title bar and refreshes it in the background every 60 seconds.
-- Reports wired charging as **Charging via USB**; the cable interface does not expose a battery percentage, so the last known value is kept in the tooltip.
+- The title bar and tray show the receiver's reported level. Hover for the frame and timestamp. Wireless samples refresh every 60 seconds. The R1 decoder maps each level to 10 percentage points; the actual discharge thresholds remain unknown.
+- USB indicates a cable connection. The charge state and percentage are unavailable over the tested cable interface. A connection change clears the previous sample.
 
 ### Performance
 - Polling rate: 125 Hz, 250 Hz, 500 Hz and 1000 Hz.
@@ -252,8 +252,8 @@ This applies the currently saved settings to the detected device. `--apply` succ
 
 - Profiles can be applied, but cannot be saved, loaded or edited yet.
 - Macro support is not implemented.
-- In wired USB mode the mouse does not report a battery percentage; the UI shows **Charging via USB** and keeps the last known percentage in the tooltip. Wired IDs `1d57:fa61` and `1d57:fa55` are recognized, but wired mode is not physically validated in this project and `1d57:fa55` has never been tested on hardware.
-- Battery telemetry depends on receiver frames; while the mouse is asleep or idle, the title bar may report **Battery Info unavailable** until a valid frame is received. Only 100% was observed on the test unit; discharge and charging transitions remain only partially validated.
+- Wired `1d57:fa61` passed physical Apply, read-back and restoration tests using 52/13-byte DPI/config queries. Legacy `fa55` remains untested.
+- A timeout can mean sleep or loss of radio contact. Only level 10 was observed in this session. No battery curve is estimated. A previous sample is labelled with its time and the legacy `lastBatteryPercent` cache is never used as a live reading.
 - Polling rates were measured only on the tested `1d57:fa60` 2.4 GHz receiver; other units/variants remain unverified.
 - The sleep timer's visible effect is unverified (the test unit showed no observable change before deep sleep), and deep-sleep intervals above 40 minutes and the exact sleep timing remain partial.
 - The stored lighting mode has no visible effect on the tested R1 unit (no addressable LED); lighting behavior on X11-family units is unverified.

@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMessageBox>
@@ -1729,6 +1730,31 @@ int main(int argc, char **argv)
     preferences.allDevices = false;
     preferences.minimizeToTray = false;
     store.savePreferences(preferences);
+    store.setLastKnownBatteryPercent(100);
+    {
+        auto backend = makeTestBackend();
+        backend.battery = [](const QString &) {
+            r1::hardware::protocol::BatteryReading sample;
+            sample.status = r1::hardware::protocol::BatteryStatus::Wired;
+            return sample;
+        };
+        r1::ui::MainWindow wired(backend);
+        auto *label = named<QLabel>(&wired, "batteryLabel");
+        CHECK(waitUntil([&]() { return label && label->text().contains(QStringLiteral("USB")); }));
+        CHECK(label && !label->toolTip().contains(QStringLiteral("100%")));
+        CHECK(store.lastKnownBatteryPercent() == 100);
+        backend.battery = [](const QString &) {
+            const uint8_t packet[] = {3,16,64,1,8};
+            auto sample = *r1::hardware::protocol::decodeBatteryFrame(packet, 5);
+            sample.receivedMs = QDateTime::currentMSecsSinceEpoch();
+            return sample;
+        };
+        r1::ui::MainWindow wireless(backend);
+        label = named<QLabel>(&wireless, "batteryLabel");
+        CHECK(waitUntil([&]() { return label && label->text().contains(QStringLiteral("80%")); }));
+        CHECK(label && label->toolTip().contains(QStringLiteral("03 10 40 01 08")));
+        CHECK(store.lastKnownBatteryPercent() == 80);
+    }
     store.setLastKnownBatteryPercent(-1);
 
     {

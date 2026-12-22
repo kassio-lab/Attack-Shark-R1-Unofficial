@@ -416,13 +416,15 @@ std::optional<BatteryReading> decodeBatteryFrame(const uint8_t *bytes, int lengt
 
     const uint8_t tag = bytes[1];
     const uint8_t kind = bytes[2];
+    BatteryReading reading;
+    reading.status = BatteryStatus::Live;
+    reading.available = true;
+    std::copy_n(bytes, reading.frame.size(), reading.frame.begin());
 
     if (tag == 0x55 && kind == 0x40 && bytes[3] == 0x01) {
         const int percent = bytes[4];
         if (percent > 100)
             return std::nullopt;
-        BatteryReading reading;
-        reading.available = true;
         reading.charging = false;
         reading.percent = percent;
         return reading;
@@ -433,17 +435,10 @@ std::optional<BatteryReading> decodeBatteryFrame(const uint8_t *bytes, int lengt
         const int level = bytes[4];
         if (level > 10)
             return std::nullopt;
-        BatteryReading reading;
-        reading.available = true;
+        // State is separate from level. Never synthesize 100% from 0x02.
         reading.percent = level * 10;
-        if (state == 0x02) {
-            reading.percent = 100;
-            reading.charging = false;
-        } else if (state == 0x03) {
-            reading.charging = true;
-        } else {
-            reading.charging = false;
-        }
+        reading.chargeKnown = state == 1 || state == 3;
+        reading.charging = state == 3;
         return reading;
     }
 
@@ -451,8 +446,6 @@ std::optional<BatteryReading> decodeBatteryFrame(const uint8_t *bytes, int lengt
         const int level = bytes[3];
         if (level < 1 || level > 10)
             return std::nullopt;
-        BatteryReading reading;
-        reading.available = true;
         reading.charging = false;
         reading.percent = level * 10;
         return reading;

@@ -119,6 +119,7 @@ OpenStatus UsbSession::open(const UsbLocation &location, uint8_t interfaceNumber
     if (!isAuthorizedDevice(location))
         return OpenStatus::DeviceUnavailable;
 
+    productId_ = location.productId;
     if (std::shared_ptr<UsbTestTransport> testTransport = currentTestTransport()) {
         if (!testTransport->open)
             return OpenStatus::DeviceUnavailable;

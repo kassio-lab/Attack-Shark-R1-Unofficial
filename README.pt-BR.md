@@ -29,8 +29,8 @@ O código atual é uma implementação independente organizada em camadas própr
 - Detecta dispositivos Attack Shark pelo vendor ID USB (`0x1d57`), incluindo o receptor sem fio (`fa60`), o modo com fio (`fa61`) e o ID com fio mais antigo (`fa55`).
 - Prioriza a interface com fio quando o cabo está conectado e oferece seleção manual de dispositivo, atualização e opção **Show All**.
 - Decodifica os quadros de bateria do Attack Shark R1/X6 (`03 10 40`, `03 10 60`) e o formato de quadro do X11 (`03 55 40 01`).
-- Exibe a porcentagem da bateria na barra de título e a atualiza em segundo plano a cada 60 segundos.
-- Informa o carregamento com fio como **Charging via USB**; a interface do cabo não expõe porcentagem, então o último valor conhecido fica no tooltip.
+- A barra de título e a bandeja mostram o nível informado pelo receptor. Passe o ponteiro sobre a indicação para ver os bytes e o horário. A leitura sem fio é renovada a cada 60 segundos. Cada nível do R1 equivale a 10 pontos percentuais no decodificador; os limites reais de descarga são desconhecidos.
+- USB indica conexão por cabo. Nessa interface, não foi possível confirmar o carregamento nem o percentual. Ao trocar a conexão, a interface descarta a leitura anterior.
 
 ### Desempenho
 - Polling rate: 125 Hz, 250 Hz, 500 Hz e 1000 Hz.
@@ -252,8 +252,8 @@ Isso aplica as configurações salvas ao dispositivo detectado. `--apply` só re
 
 - Os perfis podem ser aplicados, mas ainda não podem ser salvos, carregados ou editados.
 - O suporte a macros não está implementado.
-- No modo USB com fio, o mouse não informa a porcentagem da bateria; a interface mostra **Charging via USB** e mantém o último valor conhecido no tooltip. Os IDs com fio `1d57:fa61` e `1d57:fa55` são reconhecidos, mas o modo com fio não foi validado fisicamente neste projeto e `1d57:fa55` nunca foi testado em hardware.
-- A telemetria da bateria depende de quadros do receptor; enquanto o mouse está suspenso ou ocioso, a barra de título pode mostrar **Battery Info unavailable** até receber um quadro válido. Somente 100% foi observado na unidade de teste; descarga e transições de carregamento continuam parcialmente validadas.
+- O modo com fio `1d57:fa61` passou nos testes físicos de Apply, leitura e restauração usando consultas de DPI/configuração de 52/13 bytes. O `fa55` legado continua sem teste físico.
+- A ausência de resposta pode indicar repouso ou perda de sinal. Nesta sessão só foi observado o nível 10. Não há estimativa de descarga. A última leitura recebe horário e o cache legado `lastBatteryPercent` nunca aparece como leitura atual.
 - As taxas de polling foram medidas apenas no receptor 2.4 GHz `1d57:fa60` testado; outras unidades/variações permanecem não verificadas.
 - O efeito visível do temporizador de suspensão não foi verificado (a unidade de teste não mostrou mudança observável antes da suspensão profunda), e intervalos de suspensão profunda acima de 40 minutos e o tempo exato de suspensão continuam parciais.
 - O modo de iluminação armazenado não tem efeito visível na unidade R1 testada (sem LED endereçável); o comportamento de iluminação em unidades da família X11 não foi verificado.

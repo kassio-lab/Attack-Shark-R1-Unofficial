@@ -892,7 +892,8 @@ void testBatteryFrames()
     const uint8_t r1Full[] = {0x03, 0x10, 0x40, 0x02, 5};
     const auto full = decodeBatteryFrame(r1Full, 5);
     CHECK(full.has_value());
-    CHECK(full->percent == 100);
+    CHECK(full->percent == 50);
+    CHECK(!full->chargeKnown);
     CHECK(!full->charging);
 
     const uint8_t r1Charging[] = {0x03, 0x10, 0x40, 0x03, 6};
@@ -900,6 +901,7 @@ void testBatteryFrames()
     CHECK(charging.has_value());
     CHECK(charging->percent == 60);
     CHECK(charging->charging);
+    CHECK(charging->chargeKnown);
 
     const uint8_t r1InvalidLevel[] = {0x03, 0x10, 0x40, 0x01, 11};
     CHECK(!decodeBatteryFrame(r1InvalidLevel, 5).has_value());
@@ -908,6 +910,7 @@ void testBatteryFrames()
     const auto level = decodeBatteryFrame(r1LevelFrame, 5);
     CHECK(level.has_value());
     CHECK(level->percent == 70);
+    CHECK(!level->chargeKnown);
     CHECK(!level->charging);
 
     const uint8_t r1LevelZero[] = {0x03, 0x10, 0x60, 0, 0};
