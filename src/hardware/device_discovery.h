@@ -4,6 +4,7 @@
 #include <QString>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 
 namespace r1::hardware {
@@ -48,6 +49,15 @@ QString findPreferredAttackSharkDevice(
 
 // Resolves an input device node to its parent USB device address.
 std::optional<UsbLocation> resolveUsbLocation(const QString &devnode);
+
+// Test-only seam: replaces the libudev resolution used by the hardware entry
+// points so authorization can be tested with simulated device locations
+// without the process-wide hardware gate and without touching /dev/input.
+// Passing an empty function restores the real resolver. The hardware gate
+// (R1_TEST_DISABLE_HARDWARE) still wins when it is active.
+using UsbLocationResolverForTests =
+    std::function<std::optional<UsbLocation>(const QString &)>;
+void setUsbLocationResolverForTests(UsbLocationResolverForTests resolver);
 
 bool isAttackSharkVendor(uint16_t vendorId);
 

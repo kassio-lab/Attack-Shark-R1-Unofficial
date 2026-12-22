@@ -37,7 +37,7 @@ O código atual é uma implementação independente organizada em camadas própr
 - Tempo de resposta das teclas: 4–50 ms em passos de 2 ms.
 - Controles de Angle Snap e Ripple Control.
 - Seis estágios de DPI editáveis (50–22000 DPI) na grade real do sensor (passos de 50 DPI até 10000, 100 DPI acima), com estágio ativo selecionável e aviso de DPI na tela. Valores digitados são ajustados para baixo até um passo representável, então o número exibido é o número que o mouse recebe.
-- **Read from mouse** lê do dispositivo as configurações atuais de polling, DPI, energia e iluminação (Relatório `0xA0`, somente leitura) e preenche o editor com elas.
+- **Read from mouse** lê do dispositivo as configurações atuais de polling, DPI, energia e iluminação pelo handshake do Relatório `0xA0` e preenche o editor com elas. O handshake começa com um relatório de preparação `SET_FEATURE(0xA0)` e depois usa `GET_FEATURE`; ele nunca grava nem altera configurações armazenadas.
 
 ### Energia e iluminação
 - Temporizador de suspensão (1–30 minutos) e de suspensão profunda (1–60 minutos).
@@ -167,7 +167,7 @@ Abra o **Attack Shark R1 Unofficial** pelo menu de aplicativos ou execute:
 attackshark-r1-unofficial
 ```
 
-- **Performance**: escolha polling rate, tempo de resposta das teclas, Angle Snap, Ripple Control e valores de DPI. Clicar em um estágio de DPI apenas o seleciona (a barra de título mostra uma dica); pressione **Apply** para enviar a seleção e os demais valores ao mouse. **Read from mouse** carrega as configurações atuais do dispositivo no editor sem escrever nada.
+- **Performance**: escolha polling rate, tempo de resposta das teclas, Angle Snap, Ripple Control e valores de DPI. Clicar em um estágio de DPI apenas o seleciona (a barra de título mostra uma dica); pressione **Apply** para enviar a seleção e os demais valores ao mouse. **Read from mouse** carrega as configurações atuais do dispositivo no editor sem alterar configurações armazenadas (o handshake `0xA0` envia um preâmbulo de consulta via `SET_FEATURE` seguido de leituras `GET_FEATURE`).
 - **Power & LED**: ajuste os temporizadores de suspensão e suspensão profunda e selecione o modo de LED. Pressione **Apply** para enviá-los ao mouse.
 - **Settings**: escolha o dispositivo, ative opcionalmente **Show All** (somente inspeção — dispositivos que não são Attack Shark aparecem como `— unsupported` e não podem receber escrita), aplique um perfil e alterne **Minimize to System Tray** ou **Run at startup**. Use **Cancel** para descartar alterações pendentes ou **OK** para salvá-las. O botão **Apply** do perfil aplica o preset selecionado imediatamente.
 
@@ -230,8 +230,8 @@ ctest --test-dir build --output-on-failure
 
 - `r1.protocol` valida a codificação dos relatórios, o codec de DPI e o ajuste à grade de passos, a decodificação de quadros de bateria, ACK/consulta/leitura de retorno (`decodeDpi` percorre os 320 registradores) e caminhos de erro.
 - `r1.settings` valida limites, perfis, persistência via QSettings e integração de autostart.
-- `r1.authorization` prova que dispositivos que não são mouses Attack Shark nunca chegam a `libusb_open()` nem a `libusb_claim_interface()`: os caminhos de Apply, bateria, leitura e sessão direta os recusam. Usa os backends reais libudev/libusb para descoberta, mas nunca abre um dispositivo externo, então roda na suíte padrão; a metade que depende de um dispositivo físico se auto-ignora quando não há nenhum.
-- `r1.ui` exercita a interface Qt offscreen, incluindo controles, configurações em etapas, o contrato de persistência do Apply (só um apply confirmado é salvo), seleção de estágio sem alegar escrita, **Show All** apenas como inspeção, **Read from mouse**, razões de contraste, fallback de fonte, atalhos, encerramento adiado e invariantes de layout responsivo.
+- `r1.authorization` roda sem o gate global de hardware e usa um resolvedor de dispositivos e um transporte USB simulados para provar que dispositivos externos ou de produto desconhecido nunca chegam a `libusb_open()`, `libusb_claim_interface()` nem ao transporte: os caminhos de Apply, bateria, leitura e sessão direta os recusam de forma determinística, sem dispositivo físico e sem nenhum caso ignorado. `r1.isolation` verifica separadamente que o gate `R1_TEST_DISABLE_HARDWARE=1` bloqueia descoberta, resolução e transporte mesmo com costuras simuladas instaladas.
+- `r1.ui` exercita a interface Qt offscreen, incluindo controles, configurações em etapas, o contrato de persistência do Apply (só um apply confirmado é salvo), bloqueio dos editores durante Apply assíncrono e preservação de edições feitas durante a operação, seleção de estágio sem alegar escrita, **Show All** apenas como inspeção, **Read from mouse**, razões de contraste, fallback de fonte, atalhos, encerramento adiado e invariantes de layout responsivo.
 - `r1.hardware.probe` usa os backends reais libudev/libusb e é **opt-in** (`-DR1_ENABLE_HARDWARE_TESTS=ON`): exige um mouse Attack Shark físico e um `ctest` comum nem o compila.
 
 Para exercitar manualmente o caminho real de escrita:
@@ -252,8 +252,12 @@ Isso aplica as configurações salvas ao dispositivo detectado. `--apply` só re
 
 - Os perfis podem ser aplicados, mas ainda não podem ser salvos, carregados ou editados.
 - O suporte a macros não está implementado.
-- No modo USB com fio, o mouse não informa a porcentagem da bateria; a interface mostra **Charging via USB** e mantém o último valor conhecido no tooltip.
-- A telemetria da bateria depende de quadros do receptor; enquanto o mouse está suspenso ou ocioso, a barra de título pode mostrar **Battery Info unavailable** até receber um quadro válido.
+- No modo USB com fio, o mouse não informa a porcentagem da bateria; a interface mostra **Charging via USB** e mantém o último valor conhecido no tooltip. Os IDs com fio `1d57:fa61` e `1d57:fa55` são reconhecidos, mas o modo com fio não foi validado fisicamente neste projeto e `1d57:fa55` nunca foi testado em hardware.
+- A telemetria da bateria depende de quadros do receptor; enquanto o mouse está suspenso ou ocioso, a barra de título pode mostrar **Battery Info unavailable** até receber um quadro válido. Somente 100% foi observado na unidade de teste; descarga e transições de carregamento continuam parcialmente validadas.
+- As taxas de polling foram medidas apenas no receptor 2.4 GHz `1d57:fa60` testado; outras unidades/variações permanecem não verificadas.
+- O efeito visível do temporizador de suspensão não foi verificado (a unidade de teste não mostrou mudança observável antes da suspensão profunda), e intervalos de suspensão profunda acima de 40 minutos e o tempo exato de suspensão continuam parciais.
+- O modo de iluminação armazenado não tem efeito visível na unidade R1 testada (sem LED endereçável); o comportamento de iluminação em unidades da família X11 não foi verificado.
+- Bytes do Relatório `0x05` sem semântica documentada (incluindo bytes 6..8 e os nibbles baixos de alguns campos) são preservados a partir do snapshot bruto e cobertos por testes unitários com as capturas documentadas, mas sua equivalência leitura/escrita não foi revalidada em hardware físico nesta revisão.
 - A interface do aplicativo está disponível apenas em inglês no momento.
 - Ainda não há pacotes de distribuição (AUR, `.deb` etc.); o repositório inclui uma regra udev para acesso USB.
 - O projeto tem como alvo o Attack Shark R1. Alguns caminhos de protocolo também reconhecem quadros de bateria do X11/X6 e o ID com fio mais antigo, mas esses dispositivos não são o alvo principal e podem apresentar diferenças não testadas.

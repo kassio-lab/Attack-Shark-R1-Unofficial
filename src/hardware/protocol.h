@@ -97,6 +97,18 @@ std::vector<uint8_t> buildConfigReport(int colorMode, int sleepMinutes,
 std::vector<uint8_t> buildConfigReport(const core::DeviceSettings &settings,
                                        bool wired);
 
+// Build Report 0x05 from a raw snapshot read from the firmware. Only fields
+// whose semantics are known are changed: the lighting mode nibble in byte 3,
+// deep sleep in bytes 4..5, sleep half-minutes in byte 9 and key response in
+// byte 10; the checksum in bytes 11..12 is recalculated. Every other byte
+// (including bytes 6..8, low nibbles and trailing bytes) is preserved verbatim
+// from the snapshot. Returns an empty vector when the snapshot does not decode
+// as a valid report for the requested wire format, so callers can refuse the
+// operation instead of guessing unknown fields.
+std::vector<uint8_t> buildConfigReportFromRaw(
+    const std::vector<uint8_t> &rawSnapshot,
+    const core::DeviceSettings &settings, bool wired);
+
 // Firmware lighting-mode nibble (`0..6`) written for a UI color mode index.
 uint8_t colorModeNibble(int colorMode);
 // Effective values sent in Report 0x05: the preserved raw value when present,

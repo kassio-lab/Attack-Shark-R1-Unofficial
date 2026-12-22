@@ -37,7 +37,7 @@ The current codebase is an independent implementation organized around dedicated
 - Key response time: 4–50 ms in 2 ms steps.
 - Angle Snap and Ripple Control toggles.
 - Six editable DPI stages (50–22000 DPI) on the sensor's real step grid (50 DPI steps up to 10000, 100 DPI above), selectable active stage and on-screen DPI feedback. Typed values snap down to a representable step so the number shown is the number the mouse receives.
-- **Read from mouse** reads the current polling, DPI, power and lighting settings back from the device (Report `0xA0`, read-only) and fills the editor with them.
+- **Read from mouse** reads the current polling, DPI, power and lighting settings back from the device through the Report `0xA0` handshake and fills the editor with them. The handshake starts with a `SET_FEATURE(0xA0)` query-preparation report and then uses `GET_FEATURE`; it never writes or changes stored settings.
 
 ### Power and lighting
 - Sleep timer (1–30 minutes) and deep sleep timer (1–60 minutes).
@@ -167,7 +167,7 @@ Launch **Attack Shark R1 Unofficial** from the application menu or run:
 attackshark-r1-unofficial
 ```
 
-- **Performance**: choose polling rate, key response time, Angle Snap, Ripple Control and DPI values. Clicking a DPI stage only selects it (the title bar shows a hint); press **Apply** to write the selection and the other values to the mouse. **Read from mouse** loads the current device settings into the editor without writing anything.
+- **Performance**: choose polling rate, key response time, Angle Snap, Ripple Control and DPI values. Clicking a DPI stage only selects it (the title bar shows a hint); press **Apply** to write the selection and the other values to the mouse. **Read from mouse** loads the current device settings into the editor without changing stored settings (its `0xA0` handshake sends a `SET_FEATURE` query preamble followed by `GET_FEATURE` reads).
 - **Power & LED**: adjust sleep and deep sleep timers and select the LED mode. Press **Apply** to send them to the mouse.
 - **Settings**: choose the device, optionally enable **Show All** (inspection only — non-Attack-Shark devices are marked `— unsupported` and cannot be written to), apply a profile, and toggle **Minimize to System Tray** or **Run at startup**. Use **Cancel** to discard staged changes or **OK** to save them. The profile **Apply** button applies the selected preset immediately.
 
@@ -230,8 +230,8 @@ ctest --test-dir build --output-on-failure
 
 - `r1.protocol` validates report encoding, the DPI codec and its step-grid snapping, battery-frame decoding, wireless ACK/query/read-back decoding (`decodeDpi` round trips all 320 registers) and error paths.
 - `r1.settings` validates clamping, profiles, QSettings persistence and autostart integration.
-- `r1.authorization` proves that devices which are not Attack Shark mice never reach `libusb_open()` or `libusb_claim_interface()`: the Apply, battery, read and direct-session paths all refuse them. It uses the real libudev/libusb backends for discovery but never opens a foreign device, so it runs in the default suite; the physical-device half skips itself when no such node exists.
-- `r1.ui` exercises the Qt interface offscreen, including controls, staged settings, the Apply persistence contract (only a confirmed apply is saved), stage selection without a write claim, **Show All** as inspection only, **Read from mouse**, contrast ratios, font fallback, shortcuts, deferred quit and responsive layout invariants.
+- `r1.authorization` runs without the global hardware gate and uses a simulated device resolver and USB transport to prove that non-Attack-Shark or unknown-product devices never reach `libusb_open()`, `libusb_claim_interface()` or the transport: the Apply, battery, read and direct-session paths all refuse them deterministically, with no physical device and no skipped branch. `r1.isolation` separately checks that the `R1_TEST_DISABLE_HARDWARE=1` gate blocks discovery, resolution and transport even when simulated seams are installed.
+- `r1.ui` exercises the Qt interface offscreen, including controls, staged settings, the Apply persistence contract (only a confirmed apply is saved), editor locking during async Apply and preservation of edits made while it runs, stage selection without a write claim, **Show All** as inspection only, **Read from mouse**, contrast ratios, font fallback, shortcuts, deferred quit and responsive layout invariants.
 - `r1.hardware.probe` uses the real libudev/libusb backends and is **opt-in** (`-DR1_ENABLE_HARDWARE_TESTS=ON`): it requires a physical Attack Shark mouse and a plain `ctest` run does not even build it.
 
 To exercise the real write path manually:
@@ -252,8 +252,12 @@ This applies the currently saved settings to the detected device. `--apply` succ
 
 - Profiles can be applied, but cannot be saved, loaded or edited yet.
 - Macro support is not implemented.
-- In wired USB mode the mouse does not report a battery percentage; the UI shows **Charging via USB** and keeps the last known percentage in the tooltip.
-- Battery telemetry depends on receiver frames; while the mouse is asleep or idle, the title bar may report **Battery Info unavailable** until a valid frame is received.
+- In wired USB mode the mouse does not report a battery percentage; the UI shows **Charging via USB** and keeps the last known percentage in the tooltip. Wired IDs `1d57:fa61` and `1d57:fa55` are recognized, but wired mode is not physically validated in this project and `1d57:fa55` has never been tested on hardware.
+- Battery telemetry depends on receiver frames; while the mouse is asleep or idle, the title bar may report **Battery Info unavailable** until a valid frame is received. Only 100% was observed on the test unit; discharge and charging transitions remain only partially validated.
+- Polling rates were measured only on the tested `1d57:fa60` 2.4 GHz receiver; other units/variants remain unverified.
+- The sleep timer's visible effect is unverified (the test unit showed no observable change before deep sleep), and deep-sleep intervals above 40 minutes and the exact sleep timing remain partial.
+- The stored lighting mode has no visible effect on the tested R1 unit (no addressable LED); lighting behavior on X11-family units is unverified.
+- Report `0x05` bytes with no documented semantics (including bytes 6..8 and low nibbles of some fields) are preserved from the raw snapshot and covered by unit tests against the documented captures, but their read/write equivalence has not been revalidated on physical hardware in this revision.
 - The application UI is currently available in English only.
 - No distribution packages (AUR, `.deb`, etc.) are provided yet; the repository does ship a udev rule for USB access.
 - The project targets the Attack Shark R1. Some protocol paths also recognize X11/X6 battery frames and the older wired ID, but those devices are not the primary target and may have untested differences.

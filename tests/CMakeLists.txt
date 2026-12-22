@@ -1,8 +1,10 @@
-# Every default test runs with the hardware gate closed: R1_TEST_DISABLE_HARDWARE
-# makes libudev discovery return nothing and refuses UsbSession::open() before
-# libusb_init/open/detach/claim. Tests also inject synthetic UI backends; the
-# variable is defence in depth so a forgotten injection can never reach a real
-# mouse. The opt-in hardware probe below is the only test without this gate.
+# Hardware-touching default tests run with the hardware gate closed:
+# R1_TEST_DISABLE_HARDWARE makes libudev discovery return nothing and refuses
+# UsbSession::open() before libusb_init/open/detach/claim. Tests also inject
+# synthetic UI/hardware backends. r1.authorization deliberately runs without the
+# gate but uses only simulated resolution and transport, so the VID/PID guard is
+# tested on its own without any physical device. The opt-in hardware probe is
+# the only test that talks to a real mouse.
 add_executable(r1_protocol_tests protocol_tests.cpp)
 target_link_libraries(r1_protocol_tests PRIVATE r1_hardware r1_core)
 add_test(NAME r1.protocol COMMAND r1_protocol_tests)
@@ -28,14 +30,24 @@ set_tests_properties(r1.ui PROPERTIES
     TIMEOUT 60
 )
 
-# Authorization + CLI guard checks: no device is ever opened (the assertions are
-# that libusb_open() is never reached). Runs in the default suite under the
-# hardware gate; the optional real foreign-node half skips itself when the gate
-# or the machine has no such node.
+# Authorization + CLI guard checks. This test runs WITHOUT the global hardware
+# gate and uses simulated device resolution/transport for every hardware call:
+# no physical device is discovered, opened or probed, and the VID/PID refusal is
+# proven deterministically on any machine.
 add_executable(r1_authorization_tests authorization_tests.cpp)
 target_link_libraries(r1_authorization_tests PRIVATE r1_cli_support r1_hardware r1_core)
 add_test(NAME r1.authorization COMMAND r1_authorization_tests)
 set_tests_properties(r1.authorization PROPERTIES
+    TIMEOUT 60
+)
+
+# Hardware isolation is tested separately from VID/PID authorization: with the
+# gate active even an authorized simulated location is refused and no transport
+# is called.
+add_executable(r1_isolation_tests isolation_tests.cpp)
+target_link_libraries(r1_isolation_tests PRIVATE r1_hardware r1_core)
+add_test(NAME r1.isolation COMMAND r1_isolation_tests)
+set_tests_properties(r1.isolation PROPERTIES
     ENVIRONMENT "R1_TEST_DISABLE_HARDWARE=1"
     TIMEOUT 60
 )

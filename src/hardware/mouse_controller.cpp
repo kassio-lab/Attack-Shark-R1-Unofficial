@@ -429,13 +429,20 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     // Snapshot the current firmware state first. The three setting reports are
     // separate writes, so a session interrupted after some of them (the mouse
     // falling asleep mid-update is common) would otherwise leave the device
-    // half-configured while the caller reports that nothing was applied.
+    // half-configured while the caller reports that nothing was applied. The
+    // raw Report 0x05 is also the base for the new configuration report: bytes
+    // whose semantics are not documented are preserved instead of being
+    // overwritten with guessed values.
     SettingsSnapshot previous;
-    const bool haveSnapshot = readSnapshot(session, wired, previous);
+    if (!readSnapshot(session, wired, previous))
+        return ApplyResult::ReadbackFailed;
 
     const std::vector<uint8_t> sync = protocol::buildSyncPreambleReport(wired);
     const std::vector<uint8_t> dpi = protocol::buildDpiReport(settings, wired);
-    const std::vector<uint8_t> config = protocol::buildConfigReport(settings, wired);
+    const std::vector<uint8_t> config =
+        protocol::buildConfigReportFromRaw(previous.config, settings, wired);
+    if (config.empty())
+        return ApplyResult::ReadbackFailed;
     const std::vector<uint8_t> polling = protocol::buildPollingReport(settings.pollingRate);
 
     // The profile-sync preamble is sent first, followed by the three setting
@@ -456,7 +463,7 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     // the session started. If the read-back shows the device is still in the
     // snapshotted state, nothing was changed and the original failure stands.
     const auto rollback = [&](ApplyResult failure) {
-        if (!haveSnapshot || !settingsSent)
+        if (!settingsSent)
             return failure;
 
         SettingsSnapshot current;
@@ -741,7 +748,8 @@ QString describeApplyResult(ApplyResult result)
     case ApplyResult::AcknowledgmentTimeout:
         return QStringLiteral("Mouse did not acknowledge the settings — wake the mouse and try again");
     case ApplyResult::ReadbackFailed:
-        return QStringLiteral("Could not read settings back from the mouse to verify them");
+        return QStringLiteral("Could not read the current settings from the mouse to prepare "
+                              "or verify the update");
     case ApplyResult::VerificationFailed:
         return QStringLiteral("Settings were not confirmed by the mouse (read-back mismatch)");
     case ApplyResult::RolledBack:

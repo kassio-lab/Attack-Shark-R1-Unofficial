@@ -722,6 +722,154 @@ void testSnapshotDecoding()
     }
 }
 
+// Regression against the real Report 0x05 captures recorded in
+// docs/HARDWARE-VALIDATION.md. In particular the Static capture has bytes 6/8
+// as `ff 00`, while the old from-settings builder produced `00 ff`; the raw
+// snapshot path must preserve those bytes and every other non-patched field.
+void testDocumentedConfigReportCaptures()
+{
+    using namespace r1::hardware::protocol;
+
+    struct Capture {
+        std::vector<uint8_t> bytes;
+        int nibble;
+        int sleepHalfMinutes;
+        int deepSleepMinutes;
+        int keyResponseMs;
+    };
+
+    const std::vector<Capture> captures = {
+        {{0x05, 0x0f, 0x01, 0x20, 0x21, 0x38, 0x00, 0x00, 0xff, 0x04,
+          0x06, 0x01, 0x82, 0x00, 0x00},
+         0x02, 4, 35, 12},
+        {{0x05, 0x0f, 0x01, 0x40, 0x21, 0x88, 0x00, 0x00, 0xff, 0x3c,
+          0x19, 0x02, 0x3d, 0x00, 0x00},
+         0x04, 60, 40, 50},
+        {{0x05, 0x0f, 0x01, 0x30, 0x01, 0x58, 0x00, 0x00, 0xff, 0x02,
+          0x05, 0x01, 0x8f, 0x00, 0x00},
+         0x03, 2, 5, 10},
+        {{0x05, 0x0f, 0x01, 0x00, 0x01, 0x58, 0x00, 0x00, 0x00, 0x02,
+          0x05, 0x00, 0x60, 0x00, 0x00},
+         0x00, 2, 5, 10},
+        {{0x05, 0x0f, 0x01, 0x10, 0x01, 0x58, 0xff, 0x00, 0x00, 0x02,
+          0x05, 0x01, 0x6f, 0x00, 0x00},
+         0x01, 2, 5, 10},
+        {{0x05, 0x0f, 0x01, 0x20, 0x11, 0x98, 0x00, 0x00, 0xff, 0x0e,
+          0x09, 0x01, 0xdf},
+         0x02, 14, 25, 18},
+        {{0x05, 0x0f, 0x01, 0x30, 0x01, 0xc8, 0x00, 0x00, 0xff, 0x06,
+          0x03, 0x02, 0x01, 0x00, 0x00},
+         0x03, 6, 12, 6},
+    };
+
+    for (const Capture &capture : captures) {
+        const auto decoded = decodeConfigReport(
+            capture.bytes.data(), static_cast<int>(capture.bytes.size()));
+        CHECK(decoded.has_value());
+        if (!decoded)
+            continue;
+        CHECK(decoded->colorModeNibble == capture.nibble);
+        CHECK(decoded->sleepHalfMinutes == capture.sleepHalfMinutes);
+        CHECK(decoded->deepSleepMinutes == capture.deepSleepMinutes);
+        CHECK(decoded->keyResponseMs == capture.keyResponseMs);
+
+        r1::core::DeviceSettings settings;
+        if (capture.nibble == 0x00) {
+            settings.colorMode = 0;
+        } else if (capture.nibble == 0x02) {
+            settings.colorMode = 1;
+        } else if (capture.nibble == 0x03) {
+            settings.colorMode = 2;
+        } else if (capture.nibble == 0x04) {
+            settings.colorMode = 3;
+        } else {
+            settings.colorMode = 0;
+            settings.preservedColorModeNibble = capture.nibble;
+        }
+        settings.sleepMinutes = capture.sleepHalfMinutes / 2;
+        if (capture.sleepHalfMinutes % 2 != 0)
+            settings.preservedSleepHalfMinutes = capture.sleepHalfMinutes;
+        settings.deepSleepMinutes = capture.deepSleepMinutes;
+        settings.keyResponseMs = capture.keyResponseMs;
+        // Unrelated fields must not alter the configuration report.
+        settings.pollingRate = 3;
+        settings.dpiStages = {400, 800, 1600, 2400, 3200, 6000};
+        settings.activeStage = 6;
+
+        const auto patched = buildConfigReportFromRaw(capture.bytes, settings, false);
+        CHECK(patched == capture.bytes);
+    }
+
+    // The Static capture's bytes 6/8 are the ones the from-settings builder
+    // reconstructed differently. The raw path must keep `ff 00`.
+    const std::vector<uint8_t> staticCapture = {
+        0x05, 0x0f, 0x01, 0x10, 0x01, 0x58, 0xff, 0x00,
+        0x00, 0x02, 0x05, 0x01, 0x6f, 0x00, 0x00};
+    CHECK(staticCapture[6] == 0xff);
+    CHECK(staticCapture[8] == 0x00);
+    CHECK(buildConfigReport(1, 1, 5, 10, false)[6] == 0x00);
+    CHECK(buildConfigReport(1, 1, 5, 10, false)[8] == 0xff);
+
+    r1::core::DeviceSettings changed;
+    changed.colorMode = 0;
+    changed.preservedColorModeNibble = 0x01;
+    changed.sleepMinutes = 7;
+    changed.deepSleepMinutes = 35;
+    changed.keyResponseMs = 12;
+    const auto modified = buildConfigReportFromRaw(staticCapture, changed, false);
+    CHECK(modified.size() == 15u);
+    CHECK(modified[3] == 0x10); // lighting nibble preserved
+    CHECK(modified[4] == 0x21); // deep sleep 35 high
+    CHECK(modified[5] == 0x38); // deep sleep 35 low
+    CHECK(modified[6] == 0xff); // unknown byte preserved
+    CHECK(modified[7] == 0x00); // unknown byte preserved
+    CHECK(modified[8] == 0x00); // unknown byte preserved
+    CHECK(modified[9] == 14);   // 7 minutes
+    CHECK(modified[10] == 6);   // 12 ms
+    CHECK(modified[13] == 0x00);
+    CHECK(modified[14] == 0x00);
+    const auto modifiedState =
+        decodeConfigReport(modified.data(), static_cast<int>(modified.size()));
+    CHECK(modifiedState.has_value());
+    if (modifiedState) {
+        CHECK(modifiedState->colorModeNibble == 0x01);
+        CHECK(modifiedState->sleepHalfMinutes == 14);
+        CHECK(modifiedState->deepSleepMinutes == 35);
+        CHECK(modifiedState->keyResponseMs == 12);
+    }
+
+    // A snapshot with non-zero unknown bytes and trailing bytes keeps all of
+    // them verbatim; only known fields and the checksum are touched.
+    auto synthetic = staticCapture;
+    synthetic[6] = 0x5a;
+    synthetic[7] = 0xa5;
+    synthetic[8] = 0x3c;
+    synthetic[13] = 0x42;
+    synthetic[14] = 0x24;
+    updateConfigChecksum(synthetic);
+    const auto preservedUnknown =
+        buildConfigReportFromRaw(synthetic, changed, false);
+    CHECK(preservedUnknown.size() == synthetic.size());
+    CHECK(preservedUnknown[6] == 0x5a);
+    CHECK(preservedUnknown[7] == 0xa5);
+    CHECK(preservedUnknown[8] == 0x3c);
+    CHECK(preservedUnknown[13] == 0x42);
+    CHECK(preservedUnknown[14] == 0x24);
+    CHECK(decodeConfigReport(preservedUnknown.data(),
+                             static_cast<int>(preservedUnknown.size()))
+              .has_value());
+
+    // Invalid snapshots are refused instead of being patched/sent.
+    CHECK(buildConfigReportFromRaw({}, changed, false).empty());
+    CHECK(buildConfigReportFromRaw(
+              std::vector<uint8_t>(staticCapture.begin(), staticCapture.begin() + 12),
+              changed, false).empty());
+    CHECK(buildConfigReportFromRaw(staticCapture, changed, true).empty());
+    auto badChecksum = staticCapture;
+    badChecksum[12] = static_cast<uint8_t>(badChecksum[12] ^ 0x01);
+    CHECK(buildConfigReportFromRaw(badChecksum, changed, false).empty());
+}
+
 void testBatteryFrames()
 {
     using r1::hardware::protocol::decodeBatteryFrame;
@@ -849,6 +997,7 @@ int main()
     testReadbackDecoders();
     testActiveStageValidation();
     testSnapshotDecoding();
+    testDocumentedConfigReportCaptures();
     testBatteryFrames();
     testControllerErrorPaths();
     testApplyResultDescriptions();

@@ -59,8 +59,8 @@ the physical mouse. Those observations are listed separately as pending.
 | Wired USB mode (`1d57:fa61` / `1d57:fa55`) | Report formats and retry rules are covered by unit tests. Both IDs are accepted by discovery/authorization/udev tables, but **`1d57:fa55` has no physical validation** and only `1d57:fa60` has been exercised on hardware | No wired device (`fa61` or `fa55`) available to connect; `fa55` must be treated as unverified until a physical unit is tested | `NÃO VALIDADA` |
 | Battery percentage, charging and discharge | Live frames at 100% decoded, persisted and displayed; five consecutive reads this session all returned `available=yes charging=no percent=100` | Charging transition and discharge below 100% not observed (the unit stayed full) | `PARCIAL` |
 | Power-cycle persistence (unplug receiver/mouse or power off) | State survives closing the USB session and `libusb_reset_device` | Real power loss not tested | `NÃO VALIDADA` |
-| Refusing a foreign USB device before opening it | A real non-Attack-Shark mouse (`1c4f:0084`, SiGma Micro, `/dev/input/event8`) is enumerated, offered through **Show All** and then refused: `applySettings`, `readBattery`, `readSettings`, `UsbSession::open` and the headless helper all return `-12` UnsupportedDevice, and the instrumented counters show `libusb_open` was never reached (`openAttempts == 0`, `interfacesClaimed == 0`). See [Refusing foreign USB devices](#refusing-foreign-usb-devices-authorization) | The foreign mouse's kernel driver is never detached and its input nodes keep working | `FUNCIONA` (no write path entered) |
-| Reading current settings from the mouse (**Read from mouse**) | New `hardware::readSettings()` reads `0x06`, `0x05` and `0x04` through the same `0xA0` handshake and decodes them into a `DeviceSnapshot`. `protocol::decodeDpi()` is exhaustively round-tripped over all 320 grid registers and checked against the real read-back bytes recorded below (`0x8d` = 12000, `0x8e` = 12100, shared registers resolved to the lower value) | The read session itself was not exercised against the mouse in this revision; only the decoder is verified against hardware bytes | `PARCIAL` |
+| Refusing a foreign USB device before opening it | A real non-Attack-Shark mouse (`1c4f:0084`, SiGma Micro, `/dev/input/event8`) was enumerated, offered through **Show All** and refused: `applySettings`, `readBattery`, `readSettings`, `UsbSession::open` and the headless helper all return `-12` UnsupportedDevice, and the instrumented counters show `libusb_open` was never reached (`openAttempts == 0`, `interfacesClaimed == 0`). The default suite now repeats this deterministically without the hardware gate using a simulated resolver and transport. See [Refusing foreign USB devices](#refusing-foreign-usb-devices-authorization) | The foreign mouse's kernel driver is never detached and its input nodes keep working | `FUNCIONA` (no write path entered) |
+| Reading current settings from the mouse (**Read from mouse**) | `hardware::readSettings()` reads `0x06`, `0x05` and `0x04` through the `0xA0` handshake (a `SET_FEATURE(0xA0)` query-preparation report plus `GET_FEATURE(0xA0)`/`GET_FEATURE(target)` reads; no stored setting is written) and decodes them into a `DeviceSnapshot`. `protocol::decodeDpi()` is exhaustively round-tripped over all 320 grid registers and checked against the real read-back bytes recorded below (`0x8d` = 12000, `0x8e` = 12100, shared registers resolved to the lower value) | The read session itself was not exercised against the mouse in this revision; only the decoder and the `SET_FEATURE(0xA0)`/`GET_FEATURE` handshake bytes are verified against hardware logs | `PARCIAL` |
 | No persistence without a confirmed apply | The GUI keeps applied settings separate from the staged editor values and writes them only on `ApplyResult::Ok`. On hardware, a failed apply during the click-through left `app.conf` at the old value (`settings file pollingRate=1 (250 Hz): no`). Offscreen tests cover success, failure, cancel and the read path | The mouse was never left half-configured by the GUI | `FUNCIONA` |
 
 The single `NÃO FUNCIONA` entry is a hardware property of this R1 unit, not a
@@ -74,10 +74,11 @@ Angle Snap, Ripple Control and Key Response. Details and the measurement method
 are in [Physical validation session](#physical-validation-session).
 
 The three entries after the power-cycle row cover the alpha.2 audit fixes. Two
-of them are `FUNCIONA` without a write: refusing a foreign device is proved by
-counters that stay at zero while a real foreign mouse is enumerated and
-selected, and the persistence rule is proved by the failed-apply click-through
-above plus offscreen tests. **Read from mouse** is `PARCIAL` on purpose: the
+of them are `FUNCIONA` without a write: refusing a foreign device was proved by
+counters that stayed at zero while a real foreign mouse was enumerated and
+selected (and is now covered deterministically by simulated resolution/transport
+in `r1.authorization`), and the persistence rule is proved by the failed-apply
+click-through above plus offscreen tests. **Read from mouse** is `PARCIAL` on purpose: the
 decoder is checked against the real `0x8e`/`0x8d` read-backs in this document,
 but the read session itself was not driven against the receiver in this
 revision — the only traffic sent to the mouse was the read-only probe's battery
@@ -353,6 +354,49 @@ So a write that the firmware had accepted would previously have been reported to
 the user as an unconfirmed/failed Apply. It now verifies and completes, and the
 original configuration was left on the device.
 
+### Preserving Report `0x05` bytes without documented semantics
+
+The real read-backs recorded above show that bytes 6..8 of Report `0x05` are
+not constant across lighting modes:
+
+| Lighting mode | Real read-back bytes 3..10 |
+| --- | --- |
+| Static | `10 01 58 ff 00 00 02 05` |
+| Breathing | `20 21 38 00 00 ff 04 06` |
+| Color Breathing | `40 21 88 00 00 ff 3c 19` |
+| Neon | `30 01 58 00 00 ff 02 05` |
+| Off | `00 01 58 00 00 00 02 05` |
+| Neon / 250 Hz | `30 01 c8 00 00 ff 06 03` |
+| Rollback example (Breathing) | `20 11 98 00 00 ff 0e 09` |
+
+The old from-settings builder reconstructed bytes 6..8 as `00 00 ff` (or
+`00 00 00` for Off), which matched the non-Static captures but not the
+documented Static capture (`ff 00 00`). Existing protocol evidence does not
+prove that these bytes are irrelevant or that their read and write encodings
+are interchangeable, so Apply no longer rebuilds `0x05` from guessed defaults:
+
+- Before writing, `applySettings()` reads the raw `0x06`, `0x05` and `0x04`
+  reports through Report `0xA0`. If the snapshot cannot be read, Apply returns
+  `ReadbackFailed` without sending any setting report.
+- `protocol::buildConfigReportFromRaw()` starts from the raw `0x05` snapshot and
+  changes only documented fields: the lighting nibble in byte 3 (upper nibble),
+  deep sleep in bytes 4..5 (upper/lower nibbles), sleep half-minutes in byte 9
+  and key response in byte 10; it recalculates checksum bytes 11..12.
+- Every other byte — including bytes 6..8, low nibbles, header bytes and
+  wireless trailing bytes — is preserved verbatim from the snapshot. Invalid or
+  mismatched-format snapshots are rejected instead of being patched.
+- Rollback still resends the exact snapshotted `0x04`, `0x05` and `0x06` bytes.
+
+`r1.protocol` (`testDocumentedConfigReportCaptures`) runs every capture in this
+document through the raw builder, checks that unchanged settings round-trip
+byte-for-byte, and checks the Static capture after changing DPI, polling, sleep,
+deep sleep and key response: bytes 6..8 stay `ff 00 00`, the checksum is valid,
+and unrelated settings never touch them. This is unit-level regression evidence
+against the documented captures; it has **not** yet been re-exercised on
+physical hardware in this revision, so the physical read/write equivalence of
+those hidden bytes remains unverified and is listed as pending in the
+controlled hardware validation step.
+
 The sleep timer result is consistent with the protocol notes, which describe
 `0x05[9]` as a sleep / light-off timer: on a unit with no addressable LED the
 light-off part has nothing to act on, and the radio idle behaviour observed all
@@ -397,9 +441,11 @@ reconstructing settings from the read-back and re-encoding would be lossy,
 because several DPI steps share one register value and lighting modes with no UI
 entry (`Static`, `StaticDpi`, `BreathingDpi`) would be flattened to `Off`.
 
-A snapshot that could not be read disables the rollback rather than writing
-guessed values, and a session that fails before the first setting report was
-accepted does not claim a rollback, because nothing changed.
+A snapshot that cannot be read now makes Apply return `ReadbackFailed` before
+any setting report is sent, so rollback is always available after the first
+setting report and the code never writes guessed values. A session that fails
+before the first setting report was accepted still does not claim a rollback,
+because nothing changed.
 
 ### Verification on real hardware
 
@@ -520,19 +566,32 @@ entry point rejects them before any USB call:
   headless helper exits with the same result code.
 
 `hardware::usb_stats::counters()` instruments the exact points where
-`libusb_open()` and `libusb_claim_interface()` are called, and
-`r1.authorization` asserts both counters stay at zero while a real foreign mouse
-(`1c4f:0084`, SiGma Micro) is enumerated, selected, applied to, battery-polled
-and read from. Because no USB call is attempted, the test needs no privileges
-and runs in the default CTest suite on any machine; the physical-device half
-skips itself when no foreign input node is present.
+`libusb_open()` and `libusb_claim_interface()` are called. The real foreign
+mouse evidence above was recorded with the hardware attached; the default test
+suite is now fully deterministic and does not depend on a physical device:
+`r1.authorization` runs **without** the global hardware gate and installs a
+simulated node resolver and a simulated USB transport. It proves that
+`applySettings`, `readBattery`, `readSettings` and direct `UsbSession::open`
+refuse both a foreign device (`1c4f:0084`) and an unknown Attack Shark product
+(`1d57:1234`) with zero transport calls and both `usb_stats` counters at zero,
+while an authorized simulated location does reach the transport (so the zeroes
+are caused by authorization, not a dead double). No test depends on `/dev/input`
+or skips itself.
+
+Hardware isolation is tested separately: `r1.isolation` runs with
+`R1_TEST_DISABLE_HARDWARE=1` and proves that the gate blocks discovery, node
+resolution and direct transport access even when a simulated authorized resolver
+and transport are installed.
 
 ### Reading settings from the mouse
 
 **Read from mouse** on the Performance page runs `hardware::readSettings()` on a
-background worker, exactly like Apply. It issues only `GET_FEATURE` traffic
-through the `0xA0` permission handshake — nothing is written — and decodes the
-three reports into a `DeviceSnapshot`:
+background worker, exactly like Apply. The `0xA0` permission handshake is not
+GET-only: it first sends `SET_FEATURE(0xA0)` as the query-preparation report,
+then polls `GET_FEATURE(0xA0)` for readiness and calls `GET_FEATURE(target)` for
+the requested report. That `SET_FEATURE(0xA0)` is part of the read mechanism and
+does **not** write or change any stored `0x04`/`0x05`/`0x06` configuration; no
+setting report is sent. The decoded result is a `DeviceSnapshot`:
 
 - polling rate, key response, sleep/deep-sleep, Angle Snap and Ripple Control
   from `0x06`/`0x05`;

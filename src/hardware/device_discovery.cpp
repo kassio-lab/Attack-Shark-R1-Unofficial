@@ -10,7 +10,9 @@
 
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <sys/stat.h>
+#include <utility>
 
 namespace r1::hardware {
 
@@ -128,7 +130,25 @@ QList<RawInputDevice> scanInputSubsystem(bool mouseOnly, bool readNames,
     return result;
 }
 
+std::mutex &resolverHookMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+UsbLocationResolverForTests &resolverHook()
+{
+    static UsbLocationResolverForTests resolver;
+    return resolver;
+}
+
 } // namespace
+
+void setUsbLocationResolverForTests(UsbLocationResolverForTests resolver)
+{
+    std::lock_guard<std::mutex> lock(resolverHookMutex());
+    resolverHook() = std::move(resolver);
+}
 
 bool isAttackSharkVendor(uint16_t vendorId)
 {
@@ -215,6 +235,14 @@ std::optional<UsbLocation> resolveUsbLocation(const QString &devnode)
 {
     if (hardwareDisabledForTests())
         return std::nullopt;
+
+    UsbLocationResolverForTests hook;
+    {
+        std::lock_guard<std::mutex> lock(resolverHookMutex());
+        hook = resolverHook();
+    }
+    if (hook)
+        return hook(devnode);
 
     struct stat nodeInfo {};
     if (stat(devnode.toLocal8Bit().constData(), &nodeInfo) != 0)

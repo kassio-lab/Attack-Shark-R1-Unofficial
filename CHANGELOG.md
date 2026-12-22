@@ -26,6 +26,13 @@ pre-1.0.
 - The offscreen UI suite covers the asynchronous Apply contract: Apply buttons
   are disabled while the worker runs, the window thread keeps processing
   events, and a failed apply does not persist the attempted settings.
+- Protocol and UI suites add regressions for raw `0x05` preservation using the
+  real captures from `docs/HARDWARE-VALIDATION.md`, including the Static
+  `ff 00 00` bytes 6..8, and for async Apply editor locking and concurrent edits.
+- Documentation now explains that the `0xA0` read handshake includes a
+  `SET_FEATURE(0xA0)` preparation report (which does not change stored
+  settings) followed by `GET_FEATURE` reads, and keeps the known limitations of
+  polling, lighting, battery, sleep and wired mode explicit.
 - The config-report decoder accepts every lighting mode the firmware can store
   (`0..6`), not just the four the UI exposes. The R1 can be left in `Static`
   (the mode the official software uses) or in a DPI-driven mode; both now decode
@@ -47,8 +54,9 @@ pre-1.0.
   (`ApplyResult::UnsupportedDevice`, `-12`): `isAuthorizedDevice()` guards
   `applySettings`, `readBattery`, `readSettings`, `UsbSession::open` and the
   headless helper. `usb_access_stats` counters prove `libusb_open()` and
-  `libusb_claim_interface()` are never reached for a foreign device; the new
-  `r1.authorization` test uses a real foreign mouse and no privileged access.
+  `libusb_claim_interface()` are never reached for a foreign device; the guard
+  was first validated with a real foreign mouse and is now covered
+  deterministically by `r1.authorization` with simulated resolution/transport.
 - Keyboard access: `Ctrl+Q` quits and `Escape` closes the window. A quit or
   window close during an Apply or a read is deferred until the operation ends
   and then completed, so the USB session is never orphaned.
@@ -73,6 +81,19 @@ pre-1.0.
   directly rather than only through the executable.
 
 ### Changed
+- Report `0x05` is now built from the raw snapshot read through Report `0xA0`
+  before a write, instead of being reconstructed from guessed defaults. Only the
+  documented lighting nibble, deep sleep, sleep half-minutes and key response
+  change (with a recalculated checksum); bytes 6..8, low nibbles and trailing
+  bytes stay verbatim. If the snapshot cannot be read, Apply fails with
+  `ReadbackFailed` before sending any setting report.
+- The GUI locks every editor while Apply is in flight and restores them on
+  success, failure or rollback. A success no longer overwrites edits made during
+  the operation.
+- `r1.authorization` now runs deterministically without the global hardware gate
+  using simulated device resolution and USB transport; `r1.isolation` tests the
+  hardware gate separately. No authorization test skips itself or depends on a
+  physical device.
 - Settings Apply in the GUI runs on a background worker while the Apply buttons
   are disabled and a wait cursor is shown, so the longer ACK/read-back session
   does not freeze the window. The Apply path saves the applied settings only

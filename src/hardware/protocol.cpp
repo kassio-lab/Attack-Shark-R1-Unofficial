@@ -333,6 +333,40 @@ std::optional<ConfigReportState> decodeConfigReport(const uint8_t *bytes, int le
     return state;
 }
 
+std::vector<uint8_t> buildConfigReportFromRaw(
+    const std::vector<uint8_t> &rawSnapshot,
+    const core::DeviceSettings &settings, bool wired)
+{
+    if (rawSnapshot.size() < 13)
+        return {};
+    if (rawSnapshot[1] != (wired ? 0x0D : 0x0F))
+        return {};
+    if (!decodeConfigReport(rawSnapshot.data(),
+                            static_cast<int>(rawSnapshot.size()))) {
+        return {};
+    }
+
+    std::vector<uint8_t> report = rawSnapshot;
+    const int nibble = effectiveColorModeNibble(settings) & 0x0F;
+    // Byte 3 high nibble is the lighting mode; keep its low nibble.
+    report[3] = static_cast<uint8_t>((report[3] & 0x0F) | (nibble << 4));
+    const int deepSleep = settings.deepSleepMinutes;
+    // Deep sleep is split across bytes 4..5; preserve the other nibbles.
+    report[4] = static_cast<uint8_t>((report[4] & 0x0F) | (deepSleep & 0xF0));
+    report[5] = static_cast<uint8_t>((report[5] & 0x0F)
+                                     | ((deepSleep & 0x0F) << 4));
+    report[9] = static_cast<uint8_t>(effectiveSleepHalfMinutes(settings));
+    report[10] = static_cast<uint8_t>(settings.keyResponseMs / 2);
+
+    int sum = 0;
+    for (int i = 3; i <= 10; ++i)
+        sum += report[i];
+    const uint16_t checksum = static_cast<uint16_t>(sum & 0xffff);
+    report[11] = static_cast<uint8_t>((checksum >> 8) & 0xff);
+    report[12] = static_cast<uint8_t>(checksum & 0xff);
+    return report;
+}
+
 std::optional<DpiReportState> decodeDpiReport(const uint8_t *bytes, int length)
 {
     if (!bytes || length < 52 || bytes[0] != 0x04)

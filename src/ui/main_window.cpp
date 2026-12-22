@@ -125,6 +125,22 @@ QString formatHalfMinutes(int halfMinutes)
     return QStringLiteral("%1.5 min").arg(halfMinutes / 2);
 }
 
+bool sameDeviceSettings(const core::DeviceSettings &a,
+                        const core::DeviceSettings &b)
+{
+    return a.pollingRate == b.pollingRate
+        && a.keyResponseMs == b.keyResponseMs
+        && a.angleSnap == b.angleSnap
+        && a.rippleControl == b.rippleControl
+        && a.sleepMinutes == b.sleepMinutes
+        && a.preservedSleepHalfMinutes == b.preservedSleepHalfMinutes
+        && a.deepSleepMinutes == b.deepSleepMinutes
+        && a.colorMode == b.colorMode
+        && a.preservedColorModeNibble == b.preservedColorModeNibble
+        && a.dpiStages == b.dpiStages
+        && a.activeStage == b.activeStage;
+}
+
 QString const kFieldLabelColor = QStringLiteral("#a4abb1");
 QString const kValueColor = QStringLiteral("#e9ebed");
 
@@ -1330,7 +1346,12 @@ void MainWindow::startApply(const QString &devicePath,
 
     m_applyDevicePath = devicePath;
     m_applySettings = settings;
+    m_applyStartEditorSettings = collectSettings();
     m_applyProfileName = profileName;
+    // A write owns the whole editor while the worker runs: changing another
+    // setting or switching devices mid-Apply would otherwise be overwritten or
+    // interleave with the in-flight verification session.
+    setEditingEnabled(false);
     setApplyControlsEnabled(false);
     setReadControlsEnabled(false);
     // Any earlier "press Apply" hint is obsolete once a write is in flight.
@@ -1412,7 +1433,7 @@ void MainWindow::onReadFromMouseClicked()
 
 void MainWindow::startRead(const QString &devicePath)
 {
-    if (m_readWatcher)
+    if (m_readWatcher || m_applyWatcher)
         return;
 
     m_readDevicePath = devicePath;
@@ -1486,9 +1507,10 @@ void MainWindow::onReadFinished()
         snapshot.settings.preservedColorModeNibble = -1;
 
     // The device is the source of truth for its own configuration: the editor
-    // and the persisted state both move to what was just read, without writing
-    // anything to the mouse. Raw lighting/sleep values the UI cannot show stay
-    // in the snapshot and are persisted so a later Apply keeps them.
+    // and the persisted state both move to what was just read. The read used
+    // the Report 0xA0 query handshake and sent no setting report. Raw
+    // lighting/sleep values the UI cannot show stay in the snapshot and are
+    // persisted so a later Apply keeps them.
     m_lastSnapshotSettings = snapshot.settings;
     m_lastSnapshotColorRepresentable = snapshot.colorModeRepresentable;
     m_lastSnapshotColorNibble = snapshot.storedColorModeNibble;
@@ -1580,13 +1602,19 @@ void MainWindow::onApplyFinished()
     m_applyWatcher->deleteLater();
     m_applyWatcher = nullptr;
     QGuiApplication::restoreOverrideCursor();
-    updateDeviceAuthorizationState();
 
     const QString devicePath = m_applyDevicePath;
     const core::DeviceSettings settings = m_applySettings;
+    const bool editorChangedDuringApply =
+        !sameDeviceSettings(collectSettings(), m_applyStartEditorSettings);
     const QString profileName = m_applyProfileName;
     m_applyDevicePath.clear();
     m_applyProfileName.clear();
+
+    // Restore the editor state for every outcome (success, failure, rollback
+    // or a failed rollback) before any dialog or deferred quit can run.
+    setEditingEnabled(true);
+    updateDeviceAuthorizationState();
 
     if (!hardware::applySucceeded(result)) {
         // Failure, rejection, timeout, read-back mismatch, rollback or a failed
@@ -1614,15 +1642,23 @@ void MainWindow::onApplyFinished()
     if (m_titleBar)
         m_titleBar->setStatusText(QString());
 
-    applySettingsToUi(settings);
+    // Refresh the editors from the confirmed settings only when the editor did
+    // not change while Apply was in flight. Newer edits stay visible so they can
+    // be applied, instead of being silently discarded.
+    if (!editorChangedDuringApply)
+        applySettingsToUi(settings);
     if (!profileName.isEmpty()) {
         showApplyDialog(false, QStringLiteral("Success"),
                         QStringLiteral("Profile \"%1\" applied to %2.")
                             .arg(profileName, devicePath));
     } else {
         showDpiToast(settings.dpiStages[settings.activeStage - 1]);
-        showApplyDialog(false, QStringLiteral("Success"),
-                        QStringLiteral("Settings applied to %1.").arg(devicePath));
+        QString detail = QStringLiteral("Settings applied to %1.").arg(devicePath);
+        if (editorChangedDuringApply) {
+            detail += QStringLiteral(" Newer editor changes were kept; press Apply "
+                                     "to write them.");
+        }
+        showApplyDialog(false, QStringLiteral("Success"), detail);
     }
 
     if (m_quitAfterApply) {

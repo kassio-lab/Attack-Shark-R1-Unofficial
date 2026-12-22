@@ -8,6 +8,7 @@
 #include <libusb-1.0/libusb.h>
 
 #include <chrono>
+#include <mutex>
 #include <thread>
 
 namespace r1::hardware {
@@ -19,7 +20,31 @@ constexpr uint8_t kSetReportRequestType = 0x21;
 constexpr uint8_t kGetReportRequest = 0x01;
 constexpr uint8_t kSetReportRequest = 0x09;
 
+std::mutex &testTransportMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::shared_ptr<UsbTestTransport> &testTransportHook()
+{
+    static std::shared_ptr<UsbTestTransport> transport;
+    return transport;
+}
+
+std::shared_ptr<UsbTestTransport> currentTestTransport()
+{
+    std::lock_guard<std::mutex> lock(testTransportMutex());
+    return testTransportHook();
+}
+
 } // namespace
+
+void setUsbTestTransportForTests(std::shared_ptr<UsbTestTransport> transport)
+{
+    std::lock_guard<std::mutex> lock(testTransportMutex());
+    testTransportHook() = std::move(transport);
+}
 
 struct UsbSession::Impl {
     libusb_context *context = nullptr;
@@ -27,9 +52,17 @@ struct UsbSession::Impl {
     int interfaceNumber = -1;
     bool interfaceClaimed = false;
     bool kernelDriverDetached = false;
+    std::shared_ptr<UsbTestTransport> testTransport;
+    bool testOpen = false;
 
     void release()
     {
+        if (testOpen) {
+            if (testTransport && testTransport->close)
+                testTransport->close();
+            testOpen = false;
+            testTransport.reset();
+        }
         if (handle) {
             if (interfaceClaimed)
                 libusb_release_interface(handle, interfaceNumber);
@@ -66,7 +99,7 @@ void UsbSession::close()
 
 bool UsbSession::isOpen() const
 {
-    return impl_ && impl_->handle != nullptr;
+    return impl_ && (impl_->handle != nullptr || impl_->testOpen);
 }
 
 OpenStatus UsbSession::open(const UsbLocation &location, uint8_t interfaceNumber)
@@ -76,9 +109,27 @@ OpenStatus UsbSession::open(const UsbLocation &location, uint8_t interfaceNumber
         impl_ = std::make_unique<Impl>();
 
     // Default tests run with R1_TEST_DISABLE_HARDWARE=1. Refuse before
-    // libusb_init/open/detach/claim so no test can disturb a physical device.
+    // libusb_init/open/detach/claim (and before any simulated backend) so no
+    // test can disturb a physical device.
     if (hardwareDisabledForTests())
         return OpenStatus::DeviceUnavailable;
+
+    // Defence in depth before any backend: even a caller that resolved or
+    // forged a location itself cannot open a non-Attack-Shark device.
+    if (!isAuthorizedDevice(location))
+        return OpenStatus::DeviceUnavailable;
+
+    if (std::shared_ptr<UsbTestTransport> testTransport = currentTestTransport()) {
+        if (!testTransport->open)
+            return OpenStatus::DeviceUnavailable;
+        const OpenStatus status = testTransport->open(location, interfaceNumber);
+        if (status == OpenStatus::Ok) {
+            impl_->testTransport = std::move(testTransport);
+            impl_->testOpen = true;
+            impl_->interfaceNumber = interfaceNumber;
+        }
+        return status;
+    }
 
     if (libusb_init(&impl_->context) != 0) {
         impl_->context = nullptr;
@@ -152,6 +203,12 @@ bool UsbSession::sendFeatureReport(uint16_t reportId, const uint8_t *data, std::
     if (!isOpen() || !data || length == 0 || length > 0xffff)
         return false;
 
+    if (impl_->testOpen) {
+        return impl_->testTransport && impl_->testTransport->sendFeatureReport
+                   ? impl_->testTransport->sendFeatureReport(reportId, data, length)
+                   : false;
+    }
+
     const int transferred = libusb_control_transfer(
         impl_->handle,
         kSetReportRequestType,
@@ -169,6 +226,13 @@ bool UsbSession::getFeatureReport(uint16_t reportId, uint8_t *buffer, std::size_
 {
     if (!isOpen() || !buffer || length == 0 || length > 0xffff)
         return false;
+
+    if (impl_->testOpen) {
+        return impl_->testTransport && impl_->testTransport->getFeatureReport
+                   ? impl_->testTransport->getFeatureReport(reportId, buffer, length,
+                                                            timeoutMs)
+                   : false;
+    }
 
     for (std::size_t i = 0; i < length; ++i)
         buffer[i] = 0;
@@ -192,6 +256,13 @@ InterruptStatus UsbSession::readInterrupt(uint8_t endpoint, uint8_t *buffer, int
     bytesRead = 0;
     if (!isOpen() || !buffer || capacity <= 0)
         return InterruptStatus::Error;
+
+    if (impl_->testOpen) {
+        return impl_->testTransport && impl_->testTransport->readInterrupt
+                   ? impl_->testTransport->readInterrupt(endpoint, buffer, capacity,
+                                                        timeoutMs, bytesRead)
+                   : InterruptStatus::Error;
+    }
 
     int transferred = 0;
     const int result = libusb_interrupt_transfer(

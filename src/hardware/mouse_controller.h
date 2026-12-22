@@ -89,9 +89,11 @@ struct ReadResult {
 };
 
 // Reads the current settings from the device (polling rate, lighting/debounce
-// configuration and DPI/sensor report) without writing anything. Returns a
-// ReadResult whose status distinguishes a busy device from an unreachable or
-// sleeping one and from malformed reports.
+// configuration and DPI/sensor report) through the Report 0xA0 handshake. The
+// handshake starts with a SET_FEATURE(0xA0) query-preparation report and then
+// uses GET_FEATURE; it does not send any setting report or change stored
+// configuration. Returns a ReadResult whose status distinguishes a busy device
+// from an unreachable or sleeping one and from malformed reports.
 ReadResult readSettings(const QString &devnode);
 
 // True only for ApplyResult::Ok. Callers persist hardware settings from this

@@ -263,6 +263,10 @@ private:
     QFutureWatcher<hardware::ApplyResult> *m_applyWatcher = nullptr;
     QString m_applyDevicePath;
     core::DeviceSettings m_applySettings;
+    // Editor state captured when Apply started. At completion it tells whether
+    // anything changed while the worker was in flight, so a late
+    // applySettingsToUi() cannot silently discard newer edits.
+    core::DeviceSettings m_applyStartEditorSettings;
     QString m_applyProfileName;
     bool m_quitAfterApply = false;
     // Set when a quit was requested in a test (the process must not exit); the

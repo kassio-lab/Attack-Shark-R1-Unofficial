@@ -457,6 +457,154 @@ void testApplyIsAsynchronousAndSavesOnlyOnSuccess(r1::ui::MainWindow &window)
     window.setApplyImplementationForTests(safeApply());
 }
 
+// While Apply is in flight every editor is locked. Completion must restore the
+// controls for success, failure and rollback, and a success must not silently
+// overwrite edits made while the operation was running.
+void testApplyLocksEditingAndPreservesEditsMadeDuringFlight(r1::ui::MainWindow &window)
+{
+    using r1::hardware::ApplyResult;
+    r1::core::SettingsStore store;
+
+    auto *apply = named<QPushButton>(&window, "performanceApplyButton");
+    auto *powerApply = named<QPushButton>(&window, "powerApplyButton");
+    auto *profileApply = named<QPushButton>(&window, "profileApplyButton");
+    auto *read = named<QPushButton>(&window, "readFromMouseButton");
+    auto *polling = named<StyledComboBox>(&window, "pollingRateCombo");
+    auto *keyResp = named<SmartSlider>(&window, "keyResponseSlider");
+    auto *angle = named<ToggleSwitch>(&window, "angleSnapToggle");
+    auto *ripple = named<ToggleSwitch>(&window, "rippleControlToggle");
+    auto *sleep = named<SmartSlider>(&window, "sleepTimeSlider");
+    auto *deep = named<SmartSlider>(&window, "deepSleepTimeSlider");
+    auto *color = named<StyledComboBox>(&window, "colorModeCombo");
+    auto *device = named<StyledComboBox>(&window, "deviceCombo");
+    auto *showAll = named<ToggleSwitch>(&window, "showAllToggle");
+    auto *profile = named<StyledComboBox>(&window, "profileCombo");
+    auto *stage1 = named<DpiStageRow>(&window, "dpiStageRow1");
+    auto *ok = named<QPushButton>(&window, "settingsOkButton");
+    auto *cancel = named<QPushButton>(&window, "settingsCancelButton");
+    auto *refresh = named<IconButton>(&window, "refreshDevicesButton");
+    CHECK(apply && powerApply && profileApply && read && polling && keyResp
+          && angle && ripple && sleep && deep && color && device && showAll
+          && profile && stage1 && ok && cancel && refresh);
+    if (!apply || !powerApply || !profileApply || !read || !polling || !keyResp
+        || !angle || !ripple || !sleep || !deep || !color || !device || !showAll
+        || !profile || !stage1 || !ok || !cancel || !refresh) {
+        return;
+    }
+
+    const auto checkEditorsLocked = [&](bool locked) {
+        CHECK(polling->isEnabled() != locked);
+        CHECK(keyResp->isEnabled() != locked);
+        CHECK(angle->isEnabled() != locked);
+        CHECK(ripple->isEnabled() != locked);
+        CHECK(sleep->isEnabled() != locked);
+        CHECK(deep->isEnabled() != locked);
+        CHECK(color->isEnabled() != locked);
+        CHECK(device->isEnabled() != locked);
+        CHECK(showAll->isEnabled() != locked);
+        CHECK(profile->isEnabled() != locked);
+        CHECK(stage1->isEnabled() != locked);
+        CHECK(apply->isEnabled() != locked);
+        CHECK(powerApply->isEnabled() != locked);
+        CHECK(profileApply->isEnabled() != locked);
+        CHECK(ok->isEnabled() != locked);
+        CHECK(cancel->isEnabled() != locked);
+        CHECK(refresh->isEnabled() != locked);
+        CHECK(read->isEnabled() != locked);
+    };
+
+    const QString testDevice = QStringLiteral("/dev/input/mouse-test");
+
+    // Known starting state so the values captured by Apply are unambiguous.
+    window.setCurrentPage(0);
+    polling->setCurrentIndex(0);
+    keyResp->setValue(4);
+    QCoreApplication::processEvents();
+    CHECK(apply->isEnabled());
+
+    // 1. Success with a programmatic edit made while the worker is running.
+    //    The edit must stay in the editor and must not be persisted as if the
+    //    device had accepted it.
+    QSemaphore successRelease;
+    int requestedPolling = -1;
+    window.setApplyImplementationForTests(
+        [&successRelease, &requestedPolling](
+            const QString &, const r1::core::DeviceSettings &settings) {
+            requestedPolling = settings.pollingRate;
+            successRelease.acquire();
+            return ApplyResult::Ok;
+        });
+    apply->click();
+    QCoreApplication::processEvents();
+    CHECK(window.isApplyingForTests());
+    checkEditorsLocked(true);
+    polling->setCurrentIndex(3);
+    keyResp->setValue(12);
+    CHECK(polling->currentIndex() == 3);
+    CHECK(keyResp->value() == 12);
+    successRelease.release();
+    CHECK(waitUntil([&]() { return !window.isApplyingForTests(); }));
+
+    CHECK(requestedPolling == 0);
+    CHECK(polling->currentIndex() == 3);
+    CHECK(keyResp->value() == 12);
+    CHECK(window.appliedSettingsForTests().pollingRate == 0);
+    CHECK(store.loadDeviceSettings().pollingRate == 0);
+    CHECK(window.lastApplyDialogTitleForTests() == QStringLiteral("Success"));
+    CHECK(window.lastApplyDialogTextForTests().contains(
+        QStringLiteral("kept"), Qt::CaseInsensitive));
+    checkEditorsLocked(false);
+
+    // 2. Failure, rollback and rollback failure all restore every control and
+    //    leave the staged edits alone (nothing was persisted).
+    const ApplyResult failureResults[] = {
+        ApplyResult::DeviceRejected,
+        ApplyResult::RolledBack,
+        ApplyResult::RollbackFailed,
+    };
+    for (ApplyResult failure : failureResults) {
+        QSemaphore release;
+        window.setApplyImplementationForTests(
+            [&release, failure](const QString &,
+                                const r1::core::DeviceSettings &) {
+                release.acquire();
+                return failure;
+            });
+        polling->setCurrentIndex(1);
+        keyResp->setValue(6);
+        QCoreApplication::processEvents();
+        apply->click();
+        QCoreApplication::processEvents();
+        CHECK(window.isApplyingForTests());
+        checkEditorsLocked(true);
+        polling->setCurrentIndex(2);
+        keyResp->setValue(8);
+        release.release();
+        CHECK(waitUntil([&]() { return !window.isApplyingForTests(); }));
+
+        CHECK(polling->currentIndex() == 2);
+        CHECK(keyResp->value() == 8);
+        CHECK(window.appliedSettingsForTests().pollingRate == 0);
+        CHECK(store.loadDeviceSettings().pollingRate == 0);
+        CHECK(window.lastApplyDialogTitleForTests() == QStringLiteral("Error"));
+        checkEditorsLocked(false);
+    }
+
+    // Leave the shared test window/store in a clean, safe state.
+    window.setApplyImplementationForTests(safeApply());
+    polling->setCurrentIndex(0);
+    keyResp->setValue(4);
+    QCoreApplication::processEvents();
+    store.saveDeviceSettings(r1::core::DeviceSettings{});
+    window.setApplyImplementationForTests(
+        [](const QString &, const r1::core::DeviceSettings &) {
+            return ApplyResult::Ok;
+        });
+    window.runApplyForTests(testDevice, r1::core::DeviceSettings{});
+    window.setApplyImplementationForTests(safeApply());
+    QCoreApplication::processEvents();
+}
+
 // The six persistence rules from the audit. They run against an injected Apply
 // implementation, so they never touch a mouse, and they check the store itself
 // (what app.conf actually contains) rather than internal fields.
@@ -668,8 +816,9 @@ void testShowAllIsInspectionOnly(r1::ui::MainWindow &window)
 }
 
 // "Read from mouse" fills the editor and persists the settings read through
-// Report 0xA0, without writing anything to the device. The check returns
-// whether the injected snapshot was accepted.
+// the Report 0xA0 query handshake (whose SET_FEATURE(0xA0) preparation report
+// does not change stored settings; no setting report is sent). The check
+// returns whether the injected snapshot was accepted.
 void testReadFromMouseFillsAndPersists(r1::ui::MainWindow &window)
 {
     r1::core::SettingsStore store;
@@ -1588,6 +1737,7 @@ int main(int argc, char **argv)
     // a later Apply test could write to. Apply is exercised here while the
     // window still points at the intentionally nonexistent path.
     testApplyIsAsynchronousAndSavesOnlyOnSuccess(window);
+    testApplyLocksEditingAndPreservesEditsMadeDuringFlight(window);
     testPersistenceOnlyAfterConfirmedApply(window);
     testShowAllIsInspectionOnly(window);
     testReadFromMouseFillsAndPersists(window);
