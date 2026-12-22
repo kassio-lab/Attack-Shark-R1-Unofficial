@@ -134,7 +134,7 @@ uint8_t encodeDpi(int dpi)
     if (dpi > core::kMaxDpi)
         return 0x00;
 
-    // Only the 320 values of the sensor step grid are representable. Snapping
+    // Use one nominal value per distinct register/flag combination. Snapping
     // first keeps encodeDpi(dpi) == encodeDpi(snapDpiToSupportedGrid(dpi)) for
     // every input, so the UI never shows a value the mouse was not sent.
     const int snapped = core::snapDpiToSupportedGrid(dpi);
@@ -146,18 +146,9 @@ uint8_t encodeDpi(int dpi)
         return baseDpiCode(index);
     }
 
-    if (snapped <= 20100) {
-        if (snapped <= 20000) {
-            const int index = snapped <= 10100
-                                   ? 100
-                                   : 100 + std::clamp((snapped - 10101) / 100 + 1, 0, 99);
-            return baseDpiCode(index);
-        }
-        return baseDpiCode(199);
-    }
-
-    const int slot = std::clamp((snapped - 20101) / 100 + 1, 1, 19);
-    return baseDpiCode(100 + (slot - 1) / 2);
+    if (snapped <= core::kMaxMediumResolutionDpi)
+        return baseDpiCode(snapped / core::kHighResolutionDpiStep - 1);
+    return baseDpiCode(snapped / core::kExtendedDpiStep - 1);
 }
 
 int decodeDpi(uint8_t registerByte, bool stageMid, bool stageOver12k)
@@ -165,16 +156,14 @@ int decodeDpi(uint8_t registerByte, bool stageMid, bool stageOver12k)
     if (registerByte == 0)
         return 0;
 
-    // Walk the 320 grid points in ascending order. The stage flags distinguish
-    // 10000 from 20000/20100, which share register 0xeb, and the lowest value
-    // sharing a register wins among the ambiguous pairs.
+    // The stage flags distinguish values sharing a register across ranges.
     for (int dpi = core::kMinDpi; dpi <= core::kMaxLowResolutionDpi;
          dpi += core::kLowResolutionDpiStep) {
         if (encodeDpi(dpi) == registerByte && !stageMid && !stageOver12k)
             return dpi;
     }
     for (int dpi = core::kMaxLowResolutionDpi + core::kHighResolutionDpiStep;
-         dpi <= core::kMaxDpi; dpi += core::kHighResolutionDpiStep) {
+         dpi <= core::kMaxDpi; dpi += core::dpiStepAbove(dpi)) {
         if (encodeDpi(dpi) != registerByte)
             continue;
         const bool mid = dpi >= 10100 && dpi <= 12000;

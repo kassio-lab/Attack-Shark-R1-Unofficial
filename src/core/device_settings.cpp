@@ -14,10 +14,8 @@ int clampInt(int value, int minimum, int maximum)
 int snapDpiToSupportedGrid(int dpi)
 {
     const int clamped = clampInt(dpi, kMinDpi, kMaxDpi);
-    if (clamped <= kMaxLowResolutionDpi) {
-        return (clamped / kLowResolutionDpiStep) * kLowResolutionDpiStep;
-    }
-    return (clamped / kHighResolutionDpiStep) * kHighResolutionDpiStep;
+    const int step = dpiStepAbove(clamped);
+    return (clamped / step) * step;
 }
 
 DeviceSettings sanitized(DeviceSettings settings)

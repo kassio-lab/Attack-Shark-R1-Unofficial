@@ -36,7 +36,7 @@ O código atual é uma implementação independente organizada em camadas própr
 - Polling rate: 125 Hz, 250 Hz, 500 Hz e 1000 Hz.
 - Tempo de resposta das teclas: 4–50 ms em passos de 2 ms.
 - Controles de Angle Snap e Ripple Control.
-- Seis estágios de DPI editáveis (50–22000 DPI) na grade real do sensor (passos de 50 DPI até 10000, 100 DPI acima), com estágio ativo selecionável e aviso de DPI na tela. Valores digitados são ajustados para baixo até um passo representável, então o número exibido é o número que o mouse recebe.
+- Seis estágios com 310 valores nominais distintos de DPI. O valor é arredondado para baixo em passos de 50 até 10000, 100 até 20000 e 200 até 22000. Clique no rótulo do estágio para selecioná-lo. A leitura confirma o valor codificado; aferir a sensibilidade absoluta exige medir o deslocamento físico.
 - **Read from mouse** lê do dispositivo as configurações atuais de polling, DPI, energia e iluminação pelo handshake do Relatório `0xA0` e preenche o editor com elas. O handshake começa com um relatório de preparação `SET_FEATURE(0xA0)` e depois usa `GET_FEATURE`; ele nunca grava nem altera configurações armazenadas.
 
 ### Energia e iluminação
@@ -171,7 +171,7 @@ attackshark-r1-unofficial
 - **Power & LED**: ajuste os temporizadores de suspensão e suspensão profunda e selecione o modo de LED. Pressione **Apply** para enviá-los ao mouse.
 - **Settings**: escolha o dispositivo, ative opcionalmente **Show All** (somente inspeção — dispositivos que não são Attack Shark aparecem como `— unsupported` e não podem receber escrita), aplique um perfil e alterne **Minimize to System Tray** ou **Run at startup**. Use **Cancel** para descartar alterações pendentes ou **OK** para salvá-las. O botão **Apply** do perfil aplica o preset selecionado imediatamente.
 
-As configurações só são gravadas depois que o mouse as confirmou: um Apply que falha deixa o mouse e a configuração salva intactos, e fechar a janela não persiste valores que o dispositivo nunca aceitou.
+Ao abrir, a interface lê o mouse e preenche o editor sem salvar essa leitura. O botão **Read from mouse** também salva o estado lido no arquivo local. Se o mouse mudou desde a leitura, Apply interrompe antes de enviar configurações. Em caso de falha, o arquivo mantém os valores anteriores. Se a restauração falhar, o mouse pode ter mudado: interrompa as escritas e leia o estado antes de decidir como recuperá-lo.
 
 As configurações são armazenadas com Qt `QSettings` em:
 
@@ -191,7 +191,7 @@ Para reaplicar as configurações salvas sem abrir a interface gráfica:
 attackshark-r1-unofficial-apply
 ```
 
-O utilitário aguarda brevemente o mouse aparecer e retorna código diferente de zero se o dispositivo não for encontrado ou se as configurações não puderem ser aplicadas.
+O utilitário aplica as configurações salvas ao caminho de dispositivo salvo. Sem caminho salvo, exige um único dispositivo compatível. Use `--version` em qualquer um dos executáveis para ver a revisão informada na compilação (`-DR1_REVISION=...`) sem acessar USB.
 
 ## Estrutura do projeto
 
@@ -228,7 +228,7 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-- `r1.protocol` valida a codificação dos relatórios, o codec de DPI e o ajuste à grade de passos, a decodificação de quadros de bateria, ACK/consulta/leitura de retorno (`decodeDpi` percorre os 320 registradores) e caminhos de erro.
+- `r1.protocol` verifica a codificação dos relatórios, os 310 valores distintos de DPI, bateria, ACKs, leitura de retorno e caminhos de erro.
 - `r1.settings` valida limites, perfis, persistência via QSettings e integração de autostart.
 - `r1.authorization` roda sem o gate global de hardware e usa um resolvedor de dispositivos e um transporte USB simulados para provar que dispositivos externos ou de produto desconhecido nunca chegam a `libusb_open()`, `libusb_claim_interface()` nem ao transporte: os caminhos de Apply, bateria, leitura e sessão direta os recusam de forma determinística, sem dispositivo físico e sem nenhum caso ignorado. `r1.isolation` verifica separadamente que o gate `R1_TEST_DISABLE_HARDWARE=1` bloqueia descoberta, resolução e transporte mesmo com costuras simuladas instaladas.
 - `r1.ui` exercita a interface Qt offscreen, incluindo controles, configurações em etapas, o contrato de persistência do Apply (só um apply confirmado é salvo), bloqueio dos editores durante Apply assíncrono e preservação de edições feitas durante a operação, seleção de estágio sem alegar escrita, **Show All** apenas como inspeção, **Read from mouse**, razões de contraste, fallback de fonte, atalhos, encerramento adiado e invariantes de layout responsivo.

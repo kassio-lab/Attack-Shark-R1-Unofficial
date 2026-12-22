@@ -86,6 +86,7 @@ public:
 
     qreal knobPos() const { return m_knobPos; }
     void setKnobPos(qreal pos);
+    void setCheckedImmediately(bool checked);
 
     QSize sizeHint() const override { return QSize(UiTheme::px(48), UiTheme::px(24)); }
 
@@ -286,8 +287,7 @@ class DpiSpinBox : public QSpinBox
 public:
     explicit DpiSpinBox(QWidget *parent = nullptr);
 
-    // The sensor only exposes 320 values (50 DPI steps up to 10000, 100 DPI
-    // steps above it). Typed or programmatic values are snapped down onto that
+    // Typed or programmatic values are snapped down onto the distinct DPI
     // grid so the field never shows a value the mouse cannot be sent.
     void setValue(int value);
     int valueFromText(const QString &text) const override;

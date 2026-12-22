@@ -4,9 +4,15 @@
 #include "ui/main_window.h"
 
 #include <QApplication>
+#include <cstdio>
+#include <cstring>
 
 int main(int argc, char *argv[])
 {
+    if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {
+        std::puts("attackshark-r1-unofficial " R1_REVISION);
+        return 0;
+    }
     r1::app::adoptDesktopUserEnvironment();
     r1::app::dropToDesktopUserIfRoot();
 

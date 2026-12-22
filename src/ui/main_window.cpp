@@ -201,6 +201,15 @@ MainWindow::MainWindow(const HardwareBackend &backend, QWidget *parent)
     buildUi();
     loadSettings();
     refreshSettingsPageFromStorage();
+    if (!m_currentDevicePath.isEmpty()) {
+        if (backend.syncOnStartup && selectedDeviceIsAuthorized()
+            && selectedDevicePath() == m_currentDevicePath) {
+            m_initialRead = true;
+            startRead(m_currentDevicePath);
+        } else {
+            loadDeviceAndBattery(m_currentDevicePath, false);
+        }
+    }
     setCurrentPage(0);
 
     if (m_store.loadPreferences().minimizeToTray)
@@ -1012,11 +1021,7 @@ void MainWindow::showEvent(QShowEvent *event)
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    // Closing the window closes the application, so only preferences are
-    // saved. Unapplied edits in the DPI/performance editors are discarded:
-    // persisting them here is what previously made the helper re-apply values
-    // the mouse had never accepted.
-    savePreferences();
+    // Only Settings → OK commits staged device and desktop preferences.
 
     if (m_tray && m_tray->isVisible()) {
         hide();
@@ -1055,15 +1060,12 @@ void MainWindow::setToggleSilently(ToggleSwitch *toggle, bool checked)
 {
     if (!toggle)
         return;
-    const QSignalBlocker blocker(toggle);
-    toggle->setChecked(checked);
-    toggle->setKnobPos(checked ? 1.0 : 0.0);
+    toggle->setCheckedImmediately(checked);
 }
 
 void MainWindow::loadSettings()
 {
-    // m_appliedSettings mirrors what the mouse last confirmed: on startup that
-    // is the persisted store (written only after a confirmed apply).
+    // The file may be stale. A startup read replaces this fallback in memory.
     m_appliedSettings = m_store.loadDeviceSettings();
     applySettingsToUi(m_appliedSettings);
     m_lastKnownBatteryPercent = m_store.lastKnownBatteryPercent();
@@ -1083,25 +1085,7 @@ void MainWindow::loadSettings()
     }
     if (devPath.isEmpty())
         devPath = preferredDevice();
-    if (!devPath.isEmpty()) {
-        m_currentDevicePath = devPath;
-        loadDeviceAndBattery(devPath, false);
-    }
-}
-
-void MainWindow::savePreferences()
-{
-    core::AppPreferences preferences = m_store.loadPreferences();
-    const QString chosen = selectedDevicePath();
-    if (!chosen.isEmpty())
-        preferences.devicePath = chosen;
-    else if (!m_currentDevicePath.isEmpty())
-        preferences.devicePath = m_currentDevicePath;
-    if (m_showAllToggle)
-        preferences.allDevices = m_showAllToggle->isChecked();
-    if (m_minimizeTrayToggle)
-        preferences.minimizeToTray = m_minimizeTrayToggle->isChecked();
-    m_store.savePreferences(preferences);
+    m_currentDevicePath = devPath;
 }
 
 core::DeviceSettings MainWindow::storedSettingsForTests() const
@@ -1379,9 +1363,10 @@ void MainWindow::startApply(const QString &devicePath,
     m_applyWatcher = new QFutureWatcher<hardware::ApplyResult>(this);
     connect(m_applyWatcher, &QFutureWatcher<hardware::ApplyResult>::finished,
             this, &MainWindow::onApplyFinished);
-    m_applyWatcher->setFuture(QtConcurrent::run([devicePath, settings]() {
+    const auto expected = m_appliedSettings;
+    m_applyWatcher->setFuture(QtConcurrent::run([devicePath, settings, expected]() {
         return hardware::applySettings(devicePath, settings,
-                                       hardware::kHeadlessApplyWaitMs);
+                                       hardware::kHeadlessApplyWaitMs, &expected);
     }));
 }
 
@@ -1466,17 +1451,24 @@ void MainWindow::onReadFinished()
 
     const hardware::ReadResult result = m_readWatcher->result();
     const QString readPath = m_readDevicePath;
+    const bool initial = m_initialRead;
+    m_initialRead = false;
     m_lastReadStatus = result.status;
     m_readWatcher->deleteLater();
     m_readWatcher = nullptr;
     setEditingEnabled(true);
     setReadControlsEnabled(true);
     m_readDevicePath.clear();
+    if (initial && !m_quitAfterApply)
+        loadDeviceAndBattery(readPath, false);
 
     if (!result.ok()) {
         if (m_titleBar)
             m_titleBar->setStatusText(QString());
-        if (result.status == hardware::ReadStatus::Busy) {
+        if (initial) {
+            m_titleBar->setStatusText(
+                QStringLiteral("Showing saved settings — wake the mouse and use Read from mouse"));
+        } else if (result.status == hardware::ReadStatus::Busy) {
             showReadDialog(true, QStringLiteral("Device busy"),
                            QStringLiteral("Another application is using the Attack Shark "
                                           "mouse. Wait for it to finish and try again; "
@@ -1506,16 +1498,14 @@ void MainWindow::onReadFinished()
     if (snapshot.colorModeRepresentable)
         snapshot.settings.preservedColorModeNibble = -1;
 
-    // The device is the source of truth for its own configuration: the editor
-    // and the persisted state both move to what was just read. The read used
-    // the Report 0xA0 query handshake and sent no setting report. Raw
-    // lighting/sleep values the UI cannot show stay in the snapshot and are
-    // persisted so a later Apply keeps them.
+    // Automatic reads refresh the editor only. Explicit reads also save the
+    // snapshot, including lighting/sleep values without an exact UI entry.
     m_lastSnapshotSettings = snapshot.settings;
     m_lastSnapshotColorRepresentable = snapshot.colorModeRepresentable;
     m_lastSnapshotColorNibble = snapshot.storedColorModeNibble;
     m_appliedSettings = snapshot.settings;
-    m_store.saveDeviceSettings(m_appliedSettings);
+    if (!initial)
+        m_store.saveDeviceSettings(m_appliedSettings);
     applySettingsToUi(m_appliedSettings);
     if (m_titleBar)
         m_titleBar->setStatusText(QString());
@@ -1528,7 +1518,8 @@ void MainWindow::onReadFinished()
                       .arg(snapshot.storedColorModeNibble)
                       .arg(preservedLightingModeName(snapshot.storedColorModeNibble));
     }
-    showReadDialog(false, QStringLiteral("Read from mouse"), detail);
+    if (!initial)
+        showReadDialog(false, QStringLiteral("Read from mouse"), detail);
 
     if (m_quitAfterApply) {
         m_quitAfterApply = false;
@@ -1742,7 +1733,7 @@ void MainWindow::updateDeviceAuthorizationState()
     // opening the foreign device.
     const bool hasDevice = m_deviceCombo && m_deviceCombo->currentIndex() >= 0;
     const bool authorized = selectedDeviceIsAuthorized();
-    const bool canWrite = hasDevice && authorized;
+    const bool canWrite = hasDevice && authorized && selectedDevicePath() == m_currentDevicePath;
     const bool busy = m_applyWatcher != nullptr || m_readWatcher != nullptr;
     setApplyControlsEnabled(canWrite && !busy);
     if (m_readFromMouseButton)
@@ -1754,6 +1745,10 @@ void MainWindow::updateDeviceAuthorizationState()
                 QStringLiteral("Show All lists every mouse for inspection only. Settings can "
                                "only be written to supported Attack Shark devices "
                                "(1d57:fa60, 1d57:fa61 or 1d57:fa55)."));
+            m_deviceAuthorizationLabel->setVisible(true);
+        } else if (hasDevice && !canWrite) {
+            m_deviceAuthorizationLabel->setText(
+                QStringLiteral("Press OK to use this device and read its settings."));
             m_deviceAuthorizationLabel->setVisible(true);
         } else {
             m_deviceAuthorizationLabel->clear();
@@ -1835,16 +1830,21 @@ void MainWindow::onSettingsOkClicked()
     preferences.minimizeToTray = m_minimizeTrayToggle->isChecked();
     m_store.savePreferences(preferences);
 
-    system::setAutostartEnabled(m_startupToggle->isChecked());
+    if (!system::setAutostartEnabled(m_startupToggle->isChecked())) {
+        setToggleSilently(m_startupToggle, system::isAutostartEnabled());
+        QMessageBox::warning(this, QStringLiteral("Startup"),
+                             QStringLiteral("Could not update the autostart entry."));
+    }
     setTrayEnabled(preferences.minimizeToTray);
 
     if (!chosen.isEmpty() && chosen != previousPath) {
-        // Switching device resets the editor to the confirmed state; the new
-        // device's own settings are read from the mouse by "Read from mouse"
-        // or overwritten by the next Apply.
+        // Read the new device before allowing edits.
         m_currentDevicePath = chosen;
         applySettingsToUi(m_appliedSettings);
-        loadDeviceAndBattery(chosen, false);
+        if (selectedDeviceIsAuthorized()) {
+            m_initialRead = true;
+            startRead(chosen);
+        }
     }
     updateDeviceAuthorizationState();
 }
@@ -1887,16 +1887,14 @@ void MainWindow::loadDeviceAndBattery(const QString &devicePath, bool quiet)
     // soon as the in-flight read finishes.
     if (m_batteryWatcher) {
         m_pendingBatteryPath = devicePath;
-        m_pendingBatteryQuiet = quiet;
         return;
     }
 
-    startBatteryRead(devicePath, quiet);
+    startBatteryRead(devicePath);
 }
 
-void MainWindow::startBatteryRead(const QString &devicePath, bool quiet)
+void MainWindow::startBatteryRead(const QString &devicePath)
 {
-    m_batteryReadQuiet = quiet;
     m_batteryWatcher = new QFutureWatcher<hardware::protocol::BatteryReading>(this);
     connect(m_batteryWatcher, &QFutureWatcher<hardware::protocol::BatteryReading>::finished,
             this, &MainWindow::onBatteryReady);
@@ -1914,7 +1912,6 @@ void MainWindow::onBatteryReady()
         return;
 
     const hardware::protocol::BatteryReading battery = m_batteryWatcher->result();
-    const bool quiet = m_batteryReadQuiet;
     m_batteryWatcher->deleteLater();
     m_batteryWatcher = nullptr;
 
@@ -1922,18 +1919,13 @@ void MainWindow::onBatteryReady()
     // and serve the latest one instead.
     if (!m_pendingBatteryPath.isEmpty()) {
         const QString pendingPath = m_pendingBatteryPath;
-        const bool pendingQuiet = m_pendingBatteryQuiet;
         m_pendingBatteryPath.clear();
-        m_pendingBatteryQuiet = false;
-        startBatteryRead(pendingPath, pendingQuiet);
+        startBatteryRead(pendingPath);
         return;
     }
 
     if (!battery.available) {
-        // Keep the last known reading during background refreshes when the
-        // mouse is asleep or briefly unreachable.
-        if (quiet)
-            return;
+        // A cached percentage is not a live reading after a disconnect.
         if (m_titleBar) {
             m_titleBar->setBatteryText(QStringLiteral("Battery Info unavailable"));
             if (m_lastKnownBatteryPercent >= 0) {

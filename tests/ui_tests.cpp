@@ -80,6 +80,7 @@ r1::ui::MainWindow::HardwareBackend makeTestBackend()
 {
     using namespace r1::hardware;
     r1::ui::MainWindow::HardwareBackend backend;
+    backend.syncOnStartup = false;
 
     backend.battery = [](const QString &) {
         protocol::BatteryReading reading;
@@ -293,6 +294,12 @@ void testDpiStageValuesSnapToHardwareGrid(r1::ui::MainWindow &window)
         CHECK(spin->value() == 10000);
         spin->stepBy(-1);
         CHECK(spin->value() == 9950);
+        stage->setValue(20100);
+        CHECK(spin->value() == 20000);
+        spin->stepBy(1);
+        CHECK(spin->value() == 20200);
+        spin->stepBy(-2);
+        CHECK(spin->value() == 19900);
 
         // Typed text goes through the same snapping: a user typing 12345 gets
         // the nearest lower grid value, exactly what the mouse receives.
@@ -447,7 +454,7 @@ void testApplyIsAsynchronousAndSavesOnlyOnSuccess(r1::ui::MainWindow &window)
     CHECK(dialogText.contains(QStringLiteral("Error")) == false);
     CHECK(dialogText.contains(QStringLiteral("Failed to apply")));
     CHECK(!dialogText.contains(QStringLiteral("Settings applied")));
-    CHECK(dialogText.contains(QStringLiteral("nonexistent")));
+    CHECK(dialogText.contains(QStringLiteral("mouse-test")));
     // Nothing was written to disk because the apply failed.
     CHECK(store.loadDeviceSettings().pollingRate == stored.pollingRate);
 
@@ -938,7 +945,7 @@ void testPreservedLightingModeSurvivesReopenAndAutostart()
 
     store.saveDeviceSettings(DeviceSettings{});
     AppPreferences preferences;
-    preferences.devicePath = QStringLiteral("/nonexistent");
+    preferences.devicePath = QStringLiteral("/dev/input/mouse-test");
     store.savePreferences(preferences);
 
     {
@@ -1105,7 +1112,7 @@ void testSleepDeepSleepRangeAndRawPreservation()
     const AppPreferences beforePreferences = store.loadPreferences();
     store.saveDeviceSettings(DeviceSettings{});
     AppPreferences preferences;
-    preferences.devicePath = QStringLiteral("/nonexistent");
+    preferences.devicePath = QStringLiteral("/dev/input/mouse-test");
     store.savePreferences(preferences);
 
     {
@@ -1718,11 +1725,31 @@ int main(int argc, char **argv)
     r1::core::SettingsStore store;
     store.saveDeviceSettings(r1::core::DeviceSettings{});
     r1::core::AppPreferences preferences;
-    preferences.devicePath = QStringLiteral("/nonexistent");
+    preferences.devicePath = QStringLiteral("/dev/input/mouse-test");
     preferences.allDevices = false;
     preferences.minimizeToTray = false;
     store.savePreferences(preferences);
     store.setLastKnownBatteryPercent(-1);
+
+    {
+        auto backend = makeTestBackend();
+        backend.syncOnStartup = true;
+        backend.read = [](const QString &) {
+            r1::hardware::DeviceSnapshot snapshot;
+            snapshot.settings.activeStage = 3;
+            snapshot.settings.dpiStages[2] = 1600;
+            snapshot.settings.angleSnap = false;
+            snapshot.settings.rippleControl = false;
+            snapshot.colorModeRepresentable = true;
+            return okRead(snapshot);
+        };
+        r1::ui::MainWindow startup(backend);
+        CHECK(waitUntil([&]() { return !startup.isReadingForTests(); }));
+        CHECK(startup.appliedSettingsForTests().activeStage == 3);
+        CHECK(startup.appliedSettingsForTests().dpiStages[2] == 1600);
+        CHECK(store.loadDeviceSettings().activeStage == 2);
+        CHECK(store.loadDeviceSettings().dpiStages[2] == 2400);
+    }
 
     r1::ui::MainWindow window(makeTestBackend());
     window.resize(1336, 754);
@@ -1732,10 +1759,7 @@ int main(int argc, char **argv)
     testNavigation(window);
     testPerformanceControls(window);
     testDpiStageValuesSnapToHardwareGrid(window);
-    // Runs before the Settings page check on purpose: that check selects a real
-    // discovered device, and the window would then carry a real device path that
-    // a later Apply test could write to. Apply is exercised here while the
-    // window still points at the intentionally nonexistent path.
+    // All discovery and writes use the synthetic receiver.
     testApplyIsAsynchronousAndSavesOnlyOnSuccess(window);
     testApplyLocksEditingAndPreservesEditsMadeDuringFlight(window);
     testPersistenceOnlyAfterConfirmedApply(window);

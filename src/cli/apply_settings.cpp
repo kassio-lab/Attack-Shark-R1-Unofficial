@@ -21,13 +21,17 @@ void reportError(const QString &message)
 
 // The input node can take a moment to appear when the cable is plugged in, so
 // poll the discovery backend briefly before giving up.
-QString awaitDeviceNode()
+QString awaitDeviceNode(const QString &preferred)
 {
     for (int attempt = 0; attempt < kDiscoveryAttempts; ++attempt) {
         const QList<r1::hardware::InputDeviceInfo> devices =
             r1::hardware::enumerateInputDevices(false);
-        if (!devices.isEmpty())
+        if (!preferred.isEmpty() && r1::cli::isAuthorizedDevicePath(preferred, devices))
+            return preferred;
+        if (preferred.isEmpty() && devices.size() == 1)
             return devices.first().devnode;
+        if (preferred.isEmpty() && devices.size() > 1)
+            return {};
         QThread::msleep(kDiscoveryIntervalMs);
     }
     return {};
@@ -38,13 +42,23 @@ QString awaitDeviceNode()
 int main(int argc, char **argv)
 {
     QCoreApplication application(argc, argv);
+    if (argc == 2 && application.arguments().at(1) == QStringLiteral("--version")) {
+        std::puts("attackshark-r1-unofficial-apply " R1_REVISION);
+        return 0;
+    }
+    if (argc != 1) {
+        reportError(QStringLiteral("Usage: attackshark-r1-unofficial-apply [--version]"));
+        return 2;
+    }
 
     const r1::core::DeviceSettings settings =
         r1::core::SettingsStore().loadDeviceSettings();
 
-    const QString devicePath = awaitDeviceNode();
+    const QString preferred = r1::core::SettingsStore().loadPreferences().devicePath;
+    const QString devicePath = awaitDeviceNode(preferred);
     if (devicePath.isEmpty()) {
-        reportError(r1::cli::missingDeviceMessage());
+        reportError(r1::cli::missingDeviceMessage()
+                    + QStringLiteral(" Select a single available device in Settings and press OK."));
         return 1;
     }
 

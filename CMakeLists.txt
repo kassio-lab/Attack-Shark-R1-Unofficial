@@ -89,6 +89,12 @@ add_executable(attackshark-r1-unofficial-apply
 )
 target_link_libraries(attackshark-r1-unofficial-apply PRIVATE r1_cli_support)
 
+# Distribution builds may supply the source revision without a Git checkout.
+set(R1_REVISION "unknown" CACHE STRING "Source revision for --version")
+foreach(binary attackshark-r1-unofficial attackshark-r1-unofficial-apply)
+    target_compile_definitions(${binary} PRIVATE R1_REVISION="${R1_REVISION}")
+endforeach()
+
 include(GNUInstallDirs)
 install(TARGETS attackshark-r1-unofficial attackshark-r1-unofficial-apply
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

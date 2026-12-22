@@ -39,11 +39,17 @@ constexpr int kMaxDeepSleepMinutes = 60;
 constexpr int kMaxProtocolDeepSleepMinutes = 60;
 constexpr int kMinDpi = 50;
 constexpr int kMaxDpi = 22000;
-// The sensor exposes 50 DPI steps up to 10000 and 100 DPI steps above it, which
-// gives 320 representable values in total.
+// 310 distinct register/flag combinations in the current codec.
 constexpr int kMaxLowResolutionDpi = 10000;
+constexpr int kMaxMediumResolutionDpi = 20000;
 constexpr int kLowResolutionDpiStep = 50;
 constexpr int kHighResolutionDpiStep = 100;
+constexpr int kExtendedDpiStep = 200;
+constexpr int dpiStepAbove(int dpi)
+{
+    return dpi < kMaxLowResolutionDpi ? kLowResolutionDpiStep
+         : dpi < kMaxMediumResolutionDpi ? kHighResolutionDpiStep : kExtendedDpiStep;
+}
 constexpr int kMinDpiStage = 1;
 constexpr int kMaxDpiStage = 6;
 constexpr int kMinPollingRateIndex = 0;
@@ -58,8 +64,7 @@ constexpr int kMaxColorMode = 3;
 // mouse receives.
 DeviceSettings sanitized(DeviceSettings settings);
 
-// Largest value on the sensor step grid that is not above `dpi`: multiples of
-// 50 up to 10000 and multiples of 100 above it. Values below the minimum or
+// Largest distinct setting at or below `dpi`. Values below the minimum or
 // above the maximum are clamped into the supported range first, so the result
 // is always in [kMinDpi, kMaxDpi].
 int snapDpiToSupportedGrid(int dpi);

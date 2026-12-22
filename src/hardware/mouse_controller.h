@@ -29,6 +29,7 @@ enum class ApplyResult {
     // The device node does not belong to a supported Attack Shark product
     // (1d57:fa60/fa61/fa55). Nothing was opened, read or written.
     UnsupportedDevice = -12,
+    DeviceStateChanged = -13,
 };
 
 // How long a caller is willing to wait for another process to release the USB
@@ -42,7 +43,8 @@ constexpr int kGuiApplyWaitMs = 2000;
 constexpr int kHeadlessApplyWaitMs = 9000;
 
 ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &settings,
-                          int crossProcessWaitMs = kGuiApplyWaitMs);
+                          int crossProcessWaitMs = kGuiApplyWaitMs,
+                          const core::DeviceSettings *expectedState = nullptr);
 protocol::BatteryReading readBattery(const QString &devnode);
 QString describeApplyResult(ApplyResult result);
 

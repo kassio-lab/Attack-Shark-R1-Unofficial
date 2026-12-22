@@ -72,7 +72,7 @@ public:
         const QString path = deviceLockPath(location);
         m_fd = ::open(path.toLocal8Bit().constData(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
         if (m_fd < 0)
-            return true; // Cannot create a lock file: do not block the user.
+            return false;
 
         const auto deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(blockingMs);
@@ -310,7 +310,9 @@ bool queryFeatureReport(UsbSession &session, bool wired, uint8_t targetReportId,
 }
 
 VerifyStatus verifyAppliedSettings(UsbSession &session, bool wired,
-                                   const core::DeviceSettings &settings)
+                                   const core::DeviceSettings &settings,
+                                   const std::vector<uint8_t> &expectedConfig,
+                                   const std::vector<uint8_t> &expectedDpi)
 {
     std::vector<uint8_t> buffer;
 
@@ -325,7 +327,7 @@ VerifyStatus verifyAppliedSettings(UsbSession &session, bool wired,
         return VerifyStatus::ReadbackFailed;
     const std::optional<protocol::ConfigReportState> config =
         protocol::decodeConfigReport(buffer.data(), static_cast<int>(buffer.size()));
-    if (!config)
+    if (!config || buffer != expectedConfig)
         return VerifyStatus::Mismatch;
     if (config->colorModeNibble != protocol::effectiveColorModeNibble(settings)
         || config->sleepHalfMinutes != protocol::effectiveSleepHalfMinutes(settings)
@@ -338,7 +340,7 @@ VerifyStatus verifyAppliedSettings(UsbSession &session, bool wired,
         return VerifyStatus::ReadbackFailed;
     const std::optional<protocol::DpiReportState> dpi =
         protocol::decodeDpiReport(buffer.data(), static_cast<int>(buffer.size()));
-    if (!dpi)
+    if (!dpi || buffer != expectedDpi)
         return VerifyStatus::Mismatch;
     if (dpi->angleSnap != settings.angleSnap
         || dpi->rippleControl != settings.rippleControl
@@ -387,10 +389,31 @@ bool sameSnapshot(const SettingsSnapshot &a, const SettingsSnapshot &b)
     return a.polling == b.polling && a.config == b.config && a.dpi == b.dpi;
 }
 
+// Keep the captured header, unused slots, colour table and trailing bytes.
+// Only the sensor controls, stage registers, range flags and checksum change.
+std::vector<uint8_t> patchDpi(const std::vector<uint8_t> &raw,
+                              const core::DeviceSettings &settings, bool wired)
+{
+    auto result = raw;
+    const auto encoded = protocol::buildDpiReport(settings, wired);
+    if (raw.size() != encoded.size() || raw[1] != encoded[1] || raw[2] != 1
+        || raw[3] > 1 || raw[4] > 1 || raw[5] != 0x3f || raw[6] > 0x3f)
+        return {};
+    std::copy(encoded.begin() + 3, encoded.begin() + 14, result.begin() + 3);
+    std::copy(encoded.begin() + 16, encoded.begin() + 22, result.begin() + 16);
+    result[24] = encoded[24];
+    unsigned sum = 0;
+    for (int i = 3; i <= 49; ++i)
+        sum += result[i];
+    result[50] = static_cast<uint8_t>(sum >> 8);
+    result[51] = static_cast<uint8_t>(sum);
+    return result;
+}
+
 } // namespace
 
 ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &settings,
-                          int crossProcessWaitMs)
+                          int crossProcessWaitMs, const core::DeviceSettings *expectedState)
 {
     if (!core::isProtocolValid(settings))
         return ApplyResult::InvalidSettings;
@@ -434,15 +457,22 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
     // whose semantics are not documented are preserved instead of being
     // overwritten with guessed values.
     SettingsSnapshot previous;
-    if (!readSnapshot(session, wired, previous))
+    if (!readSnapshot(session, wired, previous)
+        || !decodeDeviceSnapshot(previous.polling, previous.config, previous.dpi)
+        || previous.config[2] != 1)
         return ApplyResult::ReadbackFailed;
 
     const std::vector<uint8_t> sync = protocol::buildSyncPreambleReport(wired);
-    const std::vector<uint8_t> dpi = protocol::buildDpiReport(settings, wired);
+    const auto dpi = patchDpi(previous.dpi, settings, wired);
     const std::vector<uint8_t> config =
         protocol::buildConfigReportFromRaw(previous.config, settings, wired);
-    if (config.empty())
+    if (config.empty() || dpi.empty())
         return ApplyResult::ReadbackFailed;
+    if (expectedState
+        && (previous.polling != protocol::buildPollingReport(expectedState->pollingRate)
+            || previous.config != protocol::buildConfigReportFromRaw(previous.config, *expectedState, wired)
+            || previous.dpi != patchDpi(previous.dpi, *expectedState, wired)))
+        return ApplyResult::DeviceStateChanged;
     const std::vector<uint8_t> polling = protocol::buildPollingReport(settings.pollingRate);
 
     // The profile-sync preamble is sent first, followed by the three setting
@@ -518,7 +548,7 @@ ApplyResult applySettings(const QString &devnode, const core::DeviceSettings &se
 
     // Both verification failures come after every report was written, so the
     // device is in the new state and must be restored before reporting them.
-    const VerifyStatus verify = verifyAppliedSettings(session, wired, settings);
+    const VerifyStatus verify = verifyAppliedSettings(session, wired, settings, config, dpi);
     if (verify == VerifyStatus::ReadbackFailed)
         return rollback(ApplyResult::ReadbackFailed);
     if (verify == VerifyStatus::Mismatch)
@@ -757,8 +787,11 @@ QString describeApplyResult(ApplyResult result)
                               "were restored; the mouse is unchanged");
     case ApplyResult::RollbackFailed:
         return QStringLiteral("The update stopped part-way and the previous settings "
-                              "could not be restored; wake the mouse and apply again "
-                              "to bring it to a known state");
+                              "could not be restored. Stop writing, wake the mouse and "
+                              "use Read from mouse to inspect its state");
+    case ApplyResult::DeviceStateChanged:
+        return QStringLiteral("Mouse settings changed since the last read. Nothing was sent. "
+                              "Use Read from mouse before editing again");
     case ApplyResult::UnsupportedDevice:
         return QStringLiteral("Not an Attack Shark mouse (expected USB IDs "
                               "1d57:fa60, 1d57:fa61 or 1d57:fa55); nothing was sent");

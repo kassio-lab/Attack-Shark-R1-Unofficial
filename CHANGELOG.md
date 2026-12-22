@@ -41,10 +41,10 @@ pre-1.0.
 - **Read from mouse** on the Performance page reads the current settings from
   the device through Report `0xA0` (`hardware::readSettings()`) into a
   `DeviceSnapshot` and fills the editor with them. `protocol::decodeDpi()` is
-  the inverse of `encodeDpi()` over the 320-step sensor grid; the stored
+  the inverse of `encodeDpi()` over 310 distinct settings; the stored
   lighting nibble is reported separately when the UI has no entry for it.
-- DPI inputs are snapped to the sensor's real step grid (50 DPI up to 10000,
-  100 DPI above) via `core::snapDpiToSupportedGrid()`, which now runs in
+- DPI inputs are snapped to distinct settings (50 DPI up to 10000,
+  100 through 20000, then 200) via `core::snapDpiToSupportedGrid()`, which runs in
   `sanitized()`, the settings store, `encodeDpi()` and the DPI report flags.
   The `DpiSpinBox` snaps typed and stepped values, so the number displayed,
   the number persisted and the number written to the mouse are identical;

@@ -1,9 +1,29 @@
 # Hardware validation
 
-This document records what has actually been exercised against a physical
-Attack Shark R1 and, just as importantly, what has not. Nothing here is
-simulated: entries describe commands that were run against real hardware, and
-unverified behaviour is listed as pending instead of assumed.
+## Follow-up on the wireless R1, 2026-12-22
+
+The older sessions below are historical. The KDE launcher resolved to the
+December 19 GUI in `/usr/local/bin`, with the legacy `applySettingsFromUser`
+path, before the wireless ACK fix. The current receiver had stage 3 at 1600
+while the saved file selected stage 2 at 1200 and held 2400 for stage 3.
+
+With the controller from `a715716` on `1d57:fa60`, all six stage selections
+were observed. Stage 3 accepted 850, 1250, 2350, 50, 10000, 10100 and 12000
+with ACK and independent read-back. The operator observed speed changes.
+Manual travel measurements were inconsistent; absolute CPI remains unverified.
+At 12100 the four reports were acknowledged but verification failed and
+rollback returned `-11`. The receiver subsequently re-enumerated. A separate
+read still showed 12100. A controlled restoration then reproduced the original
+three reports byte-for-byte. The cause of the disconnect is unknown.
+
+With the revised controller at 1600 DPI, the operator compared four traces
+without knowing the order: `0x04[3..4]` = `00 00`, `01 00`, `01 01`, `00 01`.
+All four states read back correctly. Straighter lines were observed in the last
+three. Angle snapping was visible with Angle Snap alone; the distinct smoothing
+effect of Ripple Control remains uncertain. HID reports with nonzero X/Y during
+continuous movement measured 125.1, 249.6, 499.9 and 949.3 per second. The
+last measurement does not establish sustained 1000 Hz. Each test ended with
+the original raw reports verified.
 
 ## Scope and status labels
 
@@ -60,7 +80,7 @@ the physical mouse. Those observations are listed separately as pending.
 | Battery percentage, charging and discharge | Live frames at 100% decoded, persisted and displayed; five consecutive reads this session all returned `available=yes charging=no percent=100` | Charging transition and discharge below 100% not observed (the unit stayed full) | `PARCIAL` |
 | Power-cycle persistence (unplug receiver/mouse or power off) | State survives closing the USB session and `libusb_reset_device` | Real power loss not tested | `NÃO VALIDADA` |
 | Refusing a foreign USB device before opening it | A real non-Attack-Shark mouse (`1c4f:0084`, SiGma Micro, `/dev/input/event8`) was enumerated, offered through **Show All** and refused: `applySettings`, `readBattery`, `readSettings`, `UsbSession::open` and the headless helper all return `-12` UnsupportedDevice, and the instrumented counters show `libusb_open` was never reached (`openAttempts == 0`, `interfacesClaimed == 0`). The default suite now repeats this deterministically without the hardware gate using a simulated resolver and transport. See [Refusing foreign USB devices](#refusing-foreign-usb-devices-authorization) | The foreign mouse's kernel driver is never detached and its input nodes keep working | `FUNCIONA` (no write path entered) |
-| Reading current settings from the mouse (**Read from mouse**) | `hardware::readSettings()` reads `0x06`, `0x05` and `0x04` through the `0xA0` handshake (a `SET_FEATURE(0xA0)` query-preparation report plus `GET_FEATURE(0xA0)`/`GET_FEATURE(target)` reads; no stored setting is written) and decodes them into a `DeviceSnapshot`. `protocol::decodeDpi()` is exhaustively round-tripped over all 320 grid registers and checked against the real read-back bytes recorded below (`0x8d` = 12000, `0x8e` = 12100, shared registers resolved to the lower value) | The read session itself was not exercised against the mouse in this revision; only the decoder and the `SET_FEATURE(0xA0)`/`GET_FEATURE` handshake bytes are verified against hardware logs | `PARCIAL` |
+| Reading current settings from the mouse (**Read from mouse**) | `hardware::readSettings()` reads `0x06`, `0x05` and `0x04` through the `0xA0` handshake (`SET_FEATURE(0xA0)` query preparation plus `GET_FEATURE(0xA0)`/`GET_FEATURE(target)` reads). The decoder covers 310 distinct register/flag combinations. | This earlier session verified the decoder against captured bytes. | `PARCIAL` |
 | No persistence without a confirmed apply | The GUI keeps applied settings separate from the staged editor values and writes them only on `ApplyResult::Ok`. On hardware, a failed apply during the click-through left `app.conf` at the old value (`settings file pollingRate=1 (250 Hz): no`). Offscreen tests cover success, failure, cancel and the read path | The mouse was never left half-configured by the GUI | `FUNCIONA` |
 
 The single `NÃO FUNCIONA` entry is a hardware property of this R1 unit, not a
@@ -518,12 +538,11 @@ the next register. `r1.protocol` checks both properties exhaustively.
 
 ### DPI step grid and off-grid input
 
-The DPI byte in `0x04` can only address 320 sensor steps: multiples of 50 from
-50 to 10000 DPI, then multiples of 100 from 10100 to 22000 DPI. Ten of those
-registers are reached by two different high-range values, so a register alone
-does not always identify one value; the per-stage mid-range flag (`0x04[16..21]`)
-and over-12k mask (`0x04[6..7]`) complete the encoding. `protocol::decodeDpi()`
-resolves the ambiguity to the lower of the two values.
+The previous 320 choices produced only 310 distinct register/flag combinations.
+For example, 21800 and 21900 both produced `80` with the same range flags.
+The editor uses the lower nominal value in each pair: steps of 50 through
+10000, 100 through 20000 and 200 through 22000. The mid-range flags
+(`0x04[16..21]`) and over-12k masks (`0x04[6..7]`) disambiguate ranges.
 
 `core::snapDpiToSupportedGrid()` rounds an arbitrary request **down** to the
 nearest representable step and is applied by `sanitized()`, the settings store,
@@ -534,7 +553,7 @@ one value and displaying another.
 
 The hardware read-back above is the evidence that this mattered: a request for
 `12001` DPI was stored as `0x8e`, the register for `12100`. Requests in the UI
-are snapped when typed or stepped (100 DPI above 10000), so the spin box cannot
+are snapped when typed or stepped, so the spin box cannot
 hold a value the sensor would round. `r1.protocol` checks the whole
 `50..22000` range: every input encodes to the same byte as its snapped value,
 and every snapped value is on the grid.

@@ -67,6 +67,7 @@ public:
         DiscoveryImplementation enumerateDevices;
         PreferredDeviceImplementation preferredDevice;
         LocationResolverImplementation resolveLocation;
+        bool syncOnStartup = true;
     };
 
     explicit MainWindow(QWidget *parent = nullptr);
@@ -159,12 +160,11 @@ private:
     void adjustCardHeights();
 
     void loadDeviceAndBattery(const QString &devicePath, bool quiet = false);
-    void startBatteryRead(const QString &devicePath, bool quiet);
+    void startBatteryRead(const QString &devicePath);
     void loadSettings();
     // Persists only application preferences (selected device, Show All, tray,
     // autostart). Hardware settings are stored exclusively after a confirmed
     // apply, never from the editors.
-    void savePreferences();
     core::DeviceSettings collectSettings() const;
     void applySettingsToUi(const core::DeviceSettings &settings);
     void setEditingEnabled(bool enabled);
@@ -251,6 +251,7 @@ private:
     LocationResolverImplementation m_locationResolverImplementation;
     QFutureWatcher<hardware::ReadResult> *m_readWatcher = nullptr;
     QString m_readDevicePath;
+    bool m_initialRead = false;
     core::DeviceSettings m_lastSnapshotSettings;
     bool m_lastSnapshotColorRepresentable = true;
     int m_lastSnapshotColorNibble = 0;
@@ -278,9 +279,7 @@ private:
     QString m_lastApplyDialogTitle;
     QString m_lastApplyDialogText;
     QTimer *m_batteryRefreshTimer = nullptr;
-    bool m_batteryReadQuiet = false;
     QString m_pendingBatteryPath;
-    bool m_pendingBatteryQuiet = false;
     int m_lastKnownBatteryPercent = -1;
 
     QSystemTrayIcon *m_tray = nullptr;

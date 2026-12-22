@@ -36,7 +36,7 @@ The current codebase is an independent implementation organized around dedicated
 - Polling rate: 125 Hz, 250 Hz, 500 Hz and 1000 Hz.
 - Key response time: 4–50 ms in 2 ms steps.
 - Angle Snap and Ripple Control toggles.
-- Six editable DPI stages (50–22000 DPI) on the sensor's real step grid (50 DPI steps up to 10000, 100 DPI above), selectable active stage and on-screen DPI feedback. Typed values snap down to a representable step so the number shown is the number the mouse receives.
+- Six editable stages with 310 distinct nominal DPI settings. Values round down in steps of 50 up to 10000, 100 through 20000 and 200 through 22000. Click a stage label to select it. Report bytes confirm the setting; absolute sensitivity requires a measured physical displacement.
 - **Read from mouse** reads the current polling, DPI, power and lighting settings back from the device through the Report `0xA0` handshake and fills the editor with them. The handshake starts with a `SET_FEATURE(0xA0)` query-preparation report and then uses `GET_FEATURE`; it never writes or changes stored settings.
 
 ### Power and lighting
@@ -171,7 +171,7 @@ attackshark-r1-unofficial
 - **Power & LED**: adjust sleep and deep sleep timers and select the LED mode. Press **Apply** to send them to the mouse.
 - **Settings**: choose the device, optionally enable **Show All** (inspection only — non-Attack-Shark devices are marked `— unsupported` and cannot be written to), apply a profile, and toggle **Minimize to System Tray** or **Run at startup**. Use **Cancel** to discard staged changes or **OK** to save them. The profile **Apply** button applies the selected preset immediately.
 
-Settings are written only after the mouse confirmed them: a failed Apply leaves both the mouse and the saved configuration untouched, and closing the window does not persist values the device never accepted.
+At startup the GUI reads the mouse into the editor without saving that snapshot. An explicit **Read from mouse** also saves it locally. If the mouse changed since the last read, Apply stops before sending settings. A failed Apply leaves the saved settings intact. If rollback fails the mouse may have changed: stop writing and read its state before deciding how to recover.
 
 Settings are stored with Qt `QSettings` in:
 
@@ -191,7 +191,7 @@ To re-apply the saved settings without opening the GUI:
 attackshark-r1-unofficial-apply
 ```
 
-The helper waits briefly for the mouse to appear and exits with a non-zero code if the device is not found or the settings cannot be applied.
+The helper writes the saved settings to the saved device path, or requires a single supported device if no path is saved. Use `--version` on either executable to print the revision supplied at build time (`-DR1_REVISION=...`) without accessing USB.
 
 ## Project structure
 
@@ -228,7 +228,7 @@ cmake --build build -j$(nproc)
 ctest --test-dir build --output-on-failure
 ```
 
-- `r1.protocol` validates report encoding, the DPI codec and its step-grid snapping, battery-frame decoding, wireless ACK/query/read-back decoding (`decodeDpi` round trips all 320 registers) and error paths.
+- `r1.protocol` checks report encoding, all 310 distinct DPI settings, battery frames, ACKs, read-back and error paths.
 - `r1.settings` validates clamping, profiles, QSettings persistence and autostart integration.
 - `r1.authorization` runs without the global hardware gate and uses a simulated device resolver and USB transport to prove that non-Attack-Shark or unknown-product devices never reach `libusb_open()`, `libusb_claim_interface()` or the transport: the Apply, battery, read and direct-session paths all refuse them deterministically, with no physical device and no skipped branch. `r1.isolation` separately checks that the `R1_TEST_DISABLE_HARDWARE=1` gate blocks discovery, resolution and transport even when simulated seams are installed.
 - `r1.ui` exercises the Qt interface offscreen, including controls, staged settings, the Apply persistence contract (only a confirmed apply is saved), editor locking during async Apply and preservation of edits made while it runs, stage selection without a write claim, **Show All** as inspection only, **Read from mouse**, contrast ratios, font fallback, shortcuts, deferred quit and responsive layout invariants.

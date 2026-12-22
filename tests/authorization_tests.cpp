@@ -10,6 +10,8 @@
 #include <QCoreApplication>
 
 #include <atomic>
+#include <algorithm>
+#include <map>
 #include <cstdio>
 #include <memory>
 
@@ -193,6 +195,7 @@ void testForeignDeviceIsRefusedWithoutGlobalGate()
     // Attack Shark vendor with an unknown product ID is also refused.
     CHECK(applySettings(unknownVendorProductNode, settings)
           == ApplyResult::UnsupportedDevice);
+    CHECK(!readBattery(unknownVendorProductNode).available);
     CHECK(readSettings(unknownVendorProductNode).status
           == ReadStatus::UnsupportedDevice);
 
@@ -250,6 +253,103 @@ void testAuthorizedDeviceUsesSimulatedTransport()
     CHECK(fake->closeCalls.load() == 1);
 }
 
+void testReceiverRoundTrip()
+{
+    using namespace r1::hardware;
+    using Bytes = std::vector<uint8_t>;
+    const QString node = QStringLiteral("/simulated/r1");
+    SeamGuard guard;
+    setUsbLocationResolverForTests([](const QString &) {
+        return UsbLocation{0x1d57, 0xfa60, 1, 1};
+    });
+    // Real receiver contents, including the user's custom third stage.
+    const auto bytes = [](const char *hex) {
+        const auto raw = QByteArray::fromHex(hex);
+        return Bytes(raw.begin(), raw.end());
+    };
+    std::map<int, Bytes> reports{
+        {4, bytes("04380100003f2020121c254b75800000000000000000000003ff000000ff000000ffffff0000ffffff00ffff4000ffffff020f4a00000000")},
+        {5, bytes("050f01000158000000020500600000")},
+        {6, bytes("06090108f700000000")}
+    };
+    reports[4][55] = 0x73; // synthetic trailing byte outside the checksum
+    int pending = 0, query = 0;
+    bool corrupt = false;
+    Bytes sent;
+    auto transport = std::make_shared<UsbTestTransport>();
+    transport->open = [](const UsbLocation &, uint8_t iface) {
+        return iface == 2 ? OpenStatus::Ok : OpenStatus::InterfaceUnavailable;
+    };
+    transport->sendFeatureReport = [&](uint16_t id, const uint8_t *data, size_t n) {
+        CHECK(id == (0x300 | data[0]));
+        if (id == protocol::kReportIdQueryPrep) {
+            query = data[1];
+            return n == 8 && reports.count(query) && data[2] == reports.at(query).size();
+        }
+        pending = data[0];
+        sent.push_back(data[0]);
+        if (pending != 12)
+            reports.at(pending).assign(data, data + n);
+        if (pending == 4 && corrupt) {
+            reports[4][55] ^= 1;
+            corrupt = false;
+        }
+        return true;
+    };
+    transport->getFeatureReport = [&](uint16_t id, uint8_t *out, size_t n, int) {
+        if (id == protocol::kReportIdQueryPrep) {
+            out[0] = 0xa0;
+            out[1] = 1;
+            return true;
+        }
+        if (id != (0x300 | query) || n != reports.at(query).size())
+            return false;
+        std::copy(reports.at(query).begin(), reports.at(query).end(), out);
+        return true;
+    };
+    transport->readInterrupt = [&](uint8_t ep, uint8_t *out, int, int, int &count) {
+        CHECK(ep == 0x83);
+        if (!pending)
+            return InterruptStatus::Timeout;
+        const Bytes ack{3, 0x10, 0x50, 0, static_cast<uint8_t>(pending)};
+        std::copy(ack.begin(), ack.end(), out);
+        count = 5;
+        pending = 0;
+        return InterruptStatus::Data;
+    };
+    setUsbTestTransportForTests(transport);
+    auto read = readSettings(node);
+    CHECK(read.ok());
+    if (!read.ok())
+        return;
+    auto current = read.snapshot->settings;
+    CHECK(current.activeStage == 3 && current.dpiStages[2] == 1600);
+    auto stale = current;
+    stale.activeStage = 2;
+    CHECK(applySettings(node, stale, 0, &stale) == ApplyResult::DeviceStateChanged);
+    CHECK(sent.empty());
+    for (int flags : {1, 3, 2, 0}) {
+        auto next = current;
+        next.angleSnap = flags & 1;
+        next.rippleControl = flags & 2;
+        sent.clear();
+        CHECK(applySettings(node, next, 0, &current) == ApplyResult::Ok);
+        CHECK(sent == Bytes({12, 4, 5, 6}));
+        CHECK(reports[4][3] == (flags & 1));
+        CHECK(reports[4][4] == (flags >> 1));
+        CHECK(reports[4][55] == 0x73);
+        current = next;
+    }
+    const auto original = reports;
+    corrupt = true;
+    CHECK(applySettings(node, stale) == ApplyResult::RolledBack);
+    CHECK(reports == original);
+    sent.clear();
+    reports[4][50] ^= 1;
+    CHECK(applySettings(node, stale) == ApplyResult::ReadbackFailed);
+    CHECK(sent.empty());
+}
+
 // Directly exercises the headless helper's final guard and its user-facing
 // messages. The guard is the exact function apply_settings.cpp calls after
 // discovery, so this covers the CLI decision without spawning a helper or
@@ -301,6 +401,7 @@ int main(int argc, char **argv)
     testAuthorizationTable();
     testForeignDeviceIsRefusedWithoutGlobalGate();
     testAuthorizedDeviceUsesSimulatedTransport();
+    testReceiverRoundTrip();
     testCliAuthorizationGuard();
 
     if (failures == 0)

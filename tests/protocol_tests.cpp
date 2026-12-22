@@ -198,8 +198,7 @@ void testDpiCodec()
 }
 
 // Off-grid values must encode exactly like the grid value they are snapped to,
-// so a value shown in the UI is always the value the mouse receives. The 320
-// points of the grid are the only values the sensor can represent.
+// so a value shown in the UI has a unique register and flags.
 void testDpiGridSnapping()
 {
     using r1::core::snapDpiToSupportedGrid;
@@ -219,8 +218,8 @@ void testDpiGridSnapping()
     CHECK(snapDpiToSupportedGrid(12001) == 12000);
     CHECK(snapDpiToSupportedGrid(12099) == 12000);
     CHECK(snapDpiToSupportedGrid(12100) == 12100);
-    CHECK(snapDpiToSupportedGrid(20150) == 20100);
-    CHECK(snapDpiToSupportedGrid(21999) == 21900);
+    CHECK(snapDpiToSupportedGrid(20150) == 20000);
+    CHECK(snapDpiToSupportedGrid(21999) == 21800);
     CHECK(snapDpiToSupportedGrid(22000) == 22000);
     CHECK(snapDpiToSupportedGrid(22001) == 22000);
     CHECK(snapDpiToSupportedGrid(-5) == 50);
@@ -256,7 +255,7 @@ void testDpiGridSnapping()
     // Sanity check on the loop itself: most values are not on the grid.
     CHECK(offGridCalls > 20000);
 
-    // The grid has exactly 320 points and each one encodes to a non-zero step.
+    // Each distinct setting encodes to a non-zero step.
     int gridPoints = 0;
     for (int dpi = r1::core::kMinDpi; dpi <= r1::core::kMaxDpi; ++dpi) {
         if (snapDpiToSupportedGrid(dpi) != dpi)
@@ -267,7 +266,7 @@ void testDpiGridSnapping()
             ++failures;
         }
     }
-    CHECK(gridPoints == 320);
+    CHECK(gridPoints == 310);
 
     // decodeDpi() is the inverse used by "Read from mouse": every grid value
     // round-trips to a value that re-encodes to the same register and flags.
@@ -279,7 +278,7 @@ void testDpiGridSnapping()
         const bool over = dpi > 12000;
         const int decoded =
             r1::hardware::protocol::decodeDpi(encodeDpi(dpi), mid, over);
-        if (decoded <= 0 || encodeDpi(decoded) != encodeDpi(dpi)
+        if (decoded != dpi || encodeDpi(decoded) != encodeDpi(dpi)
             || (decoded >= 10100 && decoded <= 12000) != mid
             || (decoded > 12000) != over) {
             if (decodeFailures < 3)

@@ -56,8 +56,8 @@ void testSanitization()
     CHECK(snapped.dpiStages[0] == 50);
     CHECK(snapped.dpiStages[1] == 10000);
     CHECK(snapped.dpiStages[2] == 12000);
-    CHECK(snapped.dpiStages[3] == 20100);
-    CHECK(snapped.dpiStages[4] == 21900);
+    CHECK(snapped.dpiStages[3] == 20000);
+    CHECK(snapped.dpiStages[4] == 21800);
     CHECK(snapped.dpiStages[5] == 1200);
     // Sanitizing is idempotent and keeps grid values untouched.
     CHECK(r1::core::sanitized(snapped).dpiStages == snapped.dpiStages);
@@ -247,8 +247,8 @@ void testOffGridMigration()
     CHECK(loaded.dpiStages[0] == 12000);
     CHECK(loaded.dpiStages[1] == 50);
     CHECK(loaded.dpiStages[2] == 10000);
-    CHECK(loaded.dpiStages[3] == 21900);
-    CHECK(loaded.dpiStages[4] == 20100);
+    CHECK(loaded.dpiStages[3] == 21800);
+    CHECK(loaded.dpiStages[4] == 20000);
     CHECK(loaded.dpiStages[5] == 1200);
     // The migrated settings are protocol-valid as loaded.
     CHECK(r1::core::isProtocolValid(loaded));

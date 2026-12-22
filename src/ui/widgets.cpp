@@ -542,6 +542,14 @@ ToggleSwitch::ToggleSwitch(QWidget *parent)
     });
 }
 
+void ToggleSwitch::setCheckedImmediately(bool checked)
+{
+    const QSignalBlocker blocker(this);
+    m_animation->stop();
+    setChecked(checked);
+    setKnobPos(checked ? 1.0 : 0.0);
+}
+
 void ToggleSwitch::setKnobPos(qreal pos)
 {
     m_knobPos = qBound(0.0, pos, 1.0);
@@ -1437,6 +1445,8 @@ DpiSpinBox::DpiSpinBox(QWidget *parent)
     setRange(50, 22000);
     setSingleStep(50);
     setSuffix(QStringLiteral(" DPI"));
+    setToolTip(QStringLiteral("Steps: 50 DPI up to 10000, 100 up to 20000, then 200. "
+                              "Values round down. Click the stage label to select it, then Apply."));
     setFrame(false);
     setButtonSymbols(QAbstractSpinBox::NoButtons);
     setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -1466,28 +1476,34 @@ int DpiSpinBox::valueFromText(const QString &text) const
     return ok ? r1::core::snapDpiToSupportedGrid(parsed) : minimum();
 }
 
-QValidator::State DpiSpinBox::validate(QString &, int &) const
+QValidator::State DpiSpinBox::validate(QString &text, int &) const
 {
-    // Any DPI up to the maximum is a valid entry: an off-grid value is snapped
-    // on commit instead of being rejected while the user is still typing.
-    return QValidator::Acceptable;
+    QString digits = text;
+    if (digits.endsWith(suffix()))
+        digits.chop(suffix().size());
+    digits = digits.trimmed();
+    if (digits.isEmpty())
+        return QValidator::Intermediate;
+    for (const auto ch : digits) {
+        if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+            return QValidator::Invalid;
+    }
+    bool ok = false;
+    const int parsed = digits.toInt(&ok);
+    if (!ok || parsed > maximum())
+        return QValidator::Invalid;
+    return parsed < minimum() ? QValidator::Intermediate : QValidator::Acceptable;
 }
 
 void DpiSpinBox::stepBy(int steps)
 {
-    // Above 10000 DPI the grid uses 100 DPI steps. Stepping there must move by
-    // 100 even though the spin box's own step is the low-range 50, otherwise
-    // repeated steps would keep collapsing back onto the same grid point.
+    // Downward steps use the interval below the current boundary.
     int current = r1::core::snapDpiToSupportedGrid(value());
     for (int i = 0; i < qAbs(steps); ++i) {
         if (steps > 0) {
-            current += current < r1::core::kMaxLowResolutionDpi
-                           ? r1::core::kLowResolutionDpiStep
-                           : r1::core::kHighResolutionDpiStep;
+            current += r1::core::dpiStepAbove(current);
         } else {
-            current -= current > r1::core::kMaxLowResolutionDpi
-                           ? r1::core::kHighResolutionDpiStep
-                           : r1::core::kLowResolutionDpiStep;
+            current -= r1::core::dpiStepAbove(current - 1);
         }
     }
     setValue(current);
