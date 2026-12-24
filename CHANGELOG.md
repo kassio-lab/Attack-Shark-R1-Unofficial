@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [pre-release versioning](https://semver.org/) while it is
 pre-1.0.
 
-## [Unreleased]
+## [0.1.0-alpha.2] - 2026-12-24
 
 ### USB and battery fixes
 - Request the actual HID report lengths from FA61 during snapshot, verification
@@ -14,6 +14,9 @@ pre-1.0.
 - Show timestamped wireless samples in the title bar tooltip and tray. Clear
   stale data on connection changes. USB alone no longer implies charging,
   and state `02` alone no longer implies 100%.
+- Record the first observed wireless discharge step on the physical R1:
+  `03 10 40 01 09` (level 9/10, 90%, charging flag clear). No discharge curve,
+  charging transition or total autonomy is inferred from it.
 
 ### Added
 - Wireless feature writes now wait for the receiver's Interrupt-IN
@@ -164,8 +167,7 @@ pre-1.0.
 - The CLI's "no device found" and "refusing to write" messages now list the
   legacy viable wired ID `1d57:fa55`; documentation marks that ID as recognized
   but never physically validated.
-- The desktop workflow now also runs on `fix/**` branches pushed to the private
-  backup.
+- The desktop workflow now also runs on branches matching `fix/**`.
 - Off-grid DPI values were displayed but encoded as a different step: a request
   for `12001` was written as the `0x8e` register, which the firmware reports as
   `12100`, so the UI and the mouse disagreed. Values are snapped down to the
@@ -226,6 +228,9 @@ pre-1.0.
   versus Apply, **Show All** as inspection only, **Read from mouse**, the
   apply-confirmed persistence rule, contrast/font fallback and the opt-in
   hardware tests.
+- Updated `docs/HARDWARE-VALIDATION.md` with the completed wired FA61 session
+  (16 changes and 16 restores, recovered preamble STALLs, independent-session
+  read-back) and the first observed wireless battery level change to 90%.
 
 ## [0.1.0-alpha.1] - 2026-12-19
 

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/actions/workflows/build.yml"><img src="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/actions/workflows/build.yml/badge.svg" alt="Build and test"></a>
-  <a href="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.1"><img src="https://img.shields.io/badge/version-0.1.0--alpha.1-orange" alt="Version 0.1.0-alpha.1"></a>
+  <a href="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.2"><img src="https://img.shields.io/badge/version-0.1.0--alpha.2-orange" alt="Version 0.1.0-alpha.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-lightgrey" alt="Platform: Linux">
 </p>
@@ -246,17 +246,20 @@ This applies the currently saved settings to the detected device. `--apply` succ
 
 ## Development status
 
-**Pre-release / early development.** The current release is [`v0.1.0-alpha.1`](https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.1), the first public pre-release of the independent implementation. Interfaces, protocol handling and behavior may still change before 1.0. Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
+**Pre-release / early development.** The current release is [`v0.1.0-alpha.2`](https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.2), the second public pre-release of the independent implementation. Interfaces, protocol handling and behavior may still change before 1.0. Changes are tracked in [CHANGELOG.md](CHANGELOG.md).
 
 ## Known limitations
 
 - Profiles can be applied, but cannot be saved, loaded or edited yet.
 - Macro support is not implemented.
-- Wired `1d57:fa61` passed physical Apply, read-back and restoration tests using 52/13-byte DPI/config queries. Legacy `fa55` remains untested.
-- A timeout can mean sleep or loss of radio contact. Only level 10 was observed in this session. No battery curve is estimated. A previous sample is labelled with its time and the legacy `lastBatteryPercent` cache is never used as a live reading.
-- Polling rates were measured only on the tested `1d57:fa60` 2.4 GHz receiver; other units/variants remain unverified.
-- The sleep timer's visible effect is unverified (the test unit showed no observable change before deep sleep), and deep-sleep intervals above 40 minutes and the exact sleep timing remain partial.
+- Wired `1d57:fa61` passed physical Apply, read-back and restoration tests using 52/13-byte DPI/config queries (16 changes and 16 restores in the 2026-12-22 session). Legacy `fa55` remains untested.
+- A timeout can mean sleep or loss of radio contact. The receiver has been observed at level 10/10 (100%) and level 9/10 (90%, frame `03 10 40 01 09`, charging flag clear) after days of use. Charging state, intermediate discharge thresholds, a battery curve and total autonomy remain unknown, and none is estimated. A previous sample is labelled with its time and the legacy `lastBatteryPercent` cache is never used as a live reading.
+- Polling rates were measured only on the tested `1d57:fa60` 2.4 GHz receiver; short HID measurements were consistent with the four settings (about 1001/501/251/126 reports/s in one run, and 949.3 reports/s at 1000 Hz in another partial trace). Sustained 1000 Hz and other units/variants remain unverified.
+- Absolute DPI/CPI sensitivity was not calibrated against measured physical displacement; the verified value is the setting encoded in the reports and read back from firmware.
+- Ripple Control's specific smoothing effect was not isolated from Angle Snap, and click latency, Key Response and filter effects over the wired interface were not independently measured.
+- The sleep timer's visible effect is unverified (the test unit showed no observable change before deep sleep); deep-sleep intervals above 40 minutes, charging transitions and the exact entry/deep-sleep timing remain partial.
 - The stored lighting mode has no visible effect on the tested R1 unit (no addressable LED); lighting behavior on X11-family units is unverified.
+- A receiver disconnect was observed after a 12100 DPI write; the reports were acknowledged but verification failed and rollback reported failure, after which the receiver re-enumerated. The cause is unknown. Rollback is tested with fault injection and simulated failures; a spontaneous physical rollback failure was not induced.
 - Report `0x05` bytes with no documented semantics (including bytes 6..8 and low nibbles of some fields) are preserved from the raw snapshot and covered by unit tests against the documented captures, but their read/write equivalence has not been revalidated on physical hardware in this revision.
 - The application UI is currently available in English only.
 - No distribution packages (AUR, `.deb`, etc.) are provided yet; the repository does ship a udev rule for USB access.

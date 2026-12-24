@@ -38,6 +38,22 @@ charge transition was observed. `40` uses state/level at offsets 3/4;
 The level × 10 mapping does not establish physical capacity or thresholds.
 No battery frame was seen during a short wired listen.
 
+## Wireless battery level change, 2026-12-24
+
+After several days of normal use, a passive HID observation at 13:32:05 local
+time (UTC−03) captured the first observed wireless discharge step:
+
+```text
+03 10 40 01 09   level 9/10, 90%, charging flag clear
+```
+
+The earlier samples were `03 10 40 01 0a` (level 10/10, 100%). This confirms
+that the firmware changes the reported level during discharge and that the UI
+decoder does not force 100% from state `02`. The observation is a single step:
+there are not enough intermediate samples to estimate a discharge curve or
+total autonomy. A charging transition remains unobserved, and with the mouse
+powered off the receiver did not emit battery frames.
+
 ## Follow-up on the wireless R1, 2026-12-22
 
 The older sessions below are historical. The KDE launcher resolved to the
@@ -92,8 +108,8 @@ the physical mouse. Those observations are listed separately as pending.
 | Qt | 6.12.1 (`qt6-base`) |
 | libusb | 1.0.30 |
 | systemd / libudev | 262 |
-| Device | `1d57:fa60` — 2.4 GHz wireless receiver (wired IDs `1d57:fa61` / `1d57:fa55` are recognised but did not have hardware attached; **`1d57:fa55` has never been validated on physical hardware in this project**) |
-| Current USB address during the last tests | Bus 003, Device 019 |
+| Device | `1d57:fa60` — 2.4 GHz wireless receiver; wired `1d57:fa61` was connected and validated in the 2026-12-22 follow-up. Legacy `1d57:fa55` has never been validated on physical hardware in this project. |
+| Current USB address during the last tests | Not recorded in this document; addresses changed across the wired/wireless switches. |
 
 ## Status summary
 
@@ -114,8 +130,8 @@ the physical mouse. Those observations are listed separately as pending.
 | Failure handling: reject / ACK timeout | Firmware reject packet observed on hardware; ACK timeout observed through the helper (`rc=1`, result `-7`) when the mouse stopped responding; all result codes have human-readable messages | **Partial-write recovery verified on hardware**: a session interrupted by an ACK timeout after `0x04` and `0x05` had been accepted left the mouse half-configured (`700…7800`, 500 Hz, angle/ripple on, key 18 ms, breathing) while the helper reported failure. The controller now snapshots the exact current report bytes before writing and, on any failure after a report was sent, resends them verbatim and confirms the read-back. Injected failures before report 1, 2 and 3 of a 3-report session each ended with the mouse byte-for-byte identical to the pre-session read-back (`-10` RolledBack). Before the first write no rollback is claimed (`-7` as before) | `FUNCIONA` |
 | Profiles (`Default`, `Efficiency`, `Workstation`, `Performance`) | Profile overlay logic unit-tested; profile Apply goes through the same verified `applySettings` path | **GUI profile button clicked on hardware**: choosing `Efficiency` disabled the button, kept the window responsive (92 event-loop ticks), showed `Profile "Efficiency" applied`, wrote the file only on success, and the independent `0xA0` read-back matched (angle/ripple off, key 10 ms, sleep 1, deep 5, 125 Hz) | `FUNCIONA` |
 | Concurrent access (GUI + helper, cross-process lock) | In-process mutex, pending-writer priority for battery reads and the `flock` lock file remain in place. Re-measured after the async change: with another process holding the lock, the helper returned `-4` (DeviceBusy) with the clear message after ~9.1 s instead of a transfer error | The GUI apply worker is confirmed on hardware both not to block the window (146 event-loop ticks) and to complete the apply successfully; a click-through while another tool holds the lock was not performed | `PARCIAL` |
-| Wired USB mode (`1d57:fa61` / `1d57:fa55`) | Report formats and retry rules are covered by unit tests. Both IDs are accepted by discovery/authorization/udev tables, but **`1d57:fa55` has no physical validation** and only `1d57:fa60` has been exercised on hardware | No wired device (`fa61` or `fa55`) available to connect; `fa55` must be treated as unverified until a physical unit is tested | `NÃO VALIDADA` |
-| Battery percentage, charging and discharge | Live frames at 100% decoded, persisted and displayed; five consecutive reads this session all returned `available=yes charging=no percent=100` | Charging transition and discharge below 100% not observed (the unit stayed full) | `PARCIAL` |
+| Wired USB mode (`1d57:fa61` / `1d57:fa55`) | `1d57:fa61` passed 16 changes and 16 restores: all 32 sets transferred `0x0C/0x04/0x05/0x06` at 6/52/13/9 bytes, 27 preamble STALLs were recovered by bounded retries, and every change was read back in an independent USB session. Tests covered 1250 DPI, all six stages, all four polling rates, filters separately, 8 ms and four profiles. Legacy **`1d57:fa55` has no physical validation**. | The operator confirmed cursor-speed changes and GUI read/Apply; payloads persisted across the switch to FA60. Actual wired polling, debounce and filter effects were not independently measured | `FUNCIONA` (configuration/read-back; physical effects not independently measured) |
+| Battery percentage, charging and discharge | Live frames at 100% decoded, persisted and displayed (five consecutive reads `available=yes charging=no percent=100`). On 2026-12-24 at 13:32:05 local time, the first level change was observed: `03 10 40 01 09` → level 9/10, 90%, charging flag clear. | Discharge below 100% is now observed as a 10-point step after days of use. Charging transition, intermediate thresholds, total autonomy and a discharge curve remain unobserved | `PARCIAL` |
 | Power-cycle persistence (unplug receiver/mouse or power off) | State survives closing the USB session and `libusb_reset_device` | Real power loss not tested | `NÃO VALIDADA` |
 | Refusing a foreign USB device before opening it | A real non-Attack-Shark mouse (`1c4f:0084`, SiGma Micro, `/dev/input/event8`) was enumerated, offered through **Show All** and refused: `applySettings`, `readBattery`, `readSettings`, `UsbSession::open` and the headless helper all return `-12` UnsupportedDevice, and the instrumented counters show `libusb_open` was never reached (`openAttempts == 0`, `interfacesClaimed == 0`). The default suite now repeats this deterministically without the hardware gate using a simulated resolver and transport. See [Refusing foreign USB devices](#refusing-foreign-usb-devices-authorization) | The foreign mouse's kernel driver is never detached and its input nodes keep working | `FUNCIONA` (no write path entered) |
 | Reading current settings from the mouse (**Read from mouse**) | `hardware::readSettings()` reads `0x06`, `0x05` and `0x04` through the `0xA0` handshake (`SET_FEATURE(0xA0)` query preparation plus `GET_FEATURE(0xA0)`/`GET_FEATURE(target)` reads). The decoder covers 310 distinct register/flag combinations. | This earlier session verified the decoder against captured bytes. | `PARCIAL` |
@@ -136,11 +152,11 @@ of them are `FUNCIONA` without a write: refusing a foreign device was proved by
 counters that stayed at zero while a real foreign mouse was enumerated and
 selected (and is now covered deterministically by simulated resolution/transport
 in `r1.authorization`), and the persistence rule is proved by the failed-apply
-click-through above plus offscreen tests. **Read from mouse** is `PARCIAL` on purpose: the
-decoder is checked against the real `0x8e`/`0x8d` read-backs in this document,
-but the read session itself was not driven against the receiver in this
-revision — the only traffic sent to the mouse was the read-only probe's battery
-poll, and no `readSettings()` call was issued to the device.
+click-through above plus offscreen tests. **Read from mouse** remains `PARCIAL`:
+the decoder is checked against the real `0x8e`/`0x8d` read-backs in this
+document, and the later FA61 session included an operator-confirmed GUI
+read/Apply, but no separate automated `readSettings()` call was issued in the
+original wireless revision.
 
 ## Root cause and fix (wireless write synchronization)
 
@@ -701,7 +717,7 @@ Installing: ~/.local/share/icons/hicolor/512x512/apps/attackshark-r1-unofficial.
   configuring `-DCMAKE_INSTALL_LIBDIR=lib64` still gets the rule in
   `<prefix>/lib/udev/rules.d` (and not in `<prefix>/lib64/udev/rules.d`, where
   udev never looks). Verified for prefixes `/usr`, `/usr/local`,
-  `/home/zy/.local` and `/opt/attackshark`, with and without `lib64`.
+  `~/.local` and `/opt/attackshark`, with and without `lib64`.
 
 ### Connection loss / USB reset
 
@@ -875,10 +891,16 @@ Battery read: available=no charging=no percent=-1
 
 A fresh configuration directory received `lastBatteryPercent=100` (written only
 in the success branch) and the window rendered **Battery: 100%** at the same
-time, so the decode-and-display path is real. The percentage has only ever been
-observed at 100%; a charging transition and a discharge below 100% remain
-**`NÃO VALIDADA`**. The UI keeps the last known value when a background read
-fails, which is expected while the mouse sleeps.
+time, so the decode-and-display path is real.
+
+On 2026-12-24 at 13:32:05 local time (UTC−03), after several days of normal use,
+a passive HID observation captured the first level change,
+`03 10 40 01 09` (level 9/10, 90%, charging flag clear). This confirms that the
+firmware reports discharge and that the decoder does not pin the value at 100%.
+The charging transition and intermediate discharge thresholds remain
+unobserved, and no autonomy or discharge curve is estimated. The UI keeps the
+last known value when a background read fails, which is expected while the mouse
+sleeps.
 
 ## Manual procedures for the remaining pending checks
 
@@ -964,21 +986,25 @@ the visible effect.
 
 ### Battery discharge and charging
 
-The percentage has only ever been observed at 100%.
+The wireless R1 has now been observed at 100% (level 10/10) and 90% (level
+9/10, frame `03 10 40 01 09`, charging flag clear). The following remains to
+characterize the full curve and charging state:
 
-1. Unplug the charging cable and use the mouse normally until the title bar
-   shows a value below 100%.
-2. Note the percentage and elapsed time at 2–3 points to confirm the value
-   decreases rather than staying pinned.
-3. Plug the cable back in and confirm the UI switches to the charging state.
-4. Confirm the tooltip keeps the last known percentage while the device is idle.
+1. Use the mouse through additional discharge levels and record the percentage
+   and elapsed time at each step.
+2. Plug the cable back in and confirm whether the receiver/UI ever reports a
+   confirmed charging state (none was observed on the tested wired interface).
+3. Confirm the tooltip keeps the last known percentage and timestamp while the
+   device is idle.
 
 ### Wired mode
 
-Connect a wired `1d57:fa61` (or legacy `1d57:fa55`) device and run
-`./build/tests/r1_hardware_probe --apply` with temporary settings. Confirm
-`ApplyResult::Ok`, `0xA0` read-back matching, and the wired report lengths
-(`0x04` 52 bytes, `0x05` 13 bytes, `0x06` 9 bytes, `0x0C` 6 bytes).
+The wired `1d57:fa61` session is recorded at the top of this document: 16
+changes and 16 restores, `ApplyResult::Ok` with `0xA0` read-back, and the
+wired report lengths (`0x04` 52 bytes, `0x05` 13 bytes, `0x06` 9 bytes, `0x0C`
+6 bytes). Legacy `1d57:fa55` remains untested; a future unit should run
+`./build/tests/r1_hardware_probe --apply` with temporary settings and confirm
+the same handshake and read-back.
 
 ### Deliberate radio drop
 

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/actions/workflows/build.yml"><img src="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/actions/workflows/build.yml/badge.svg" alt="Build and test"></a>
-  <a href="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.1"><img src="https://img.shields.io/badge/version-0.1.0--alpha.1-orange" alt="Versão 0.1.0-alpha.1"></a>
+  <a href="https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.2"><img src="https://img.shields.io/badge/version-0.1.0--alpha.2-orange" alt="Versão 0.1.0-alpha.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="Licença MIT"></a>
   <img src="https://img.shields.io/badge/platform-Linux-lightgrey" alt="Plataforma: Linux">
 </p>
@@ -246,17 +246,20 @@ Isso aplica as configurações salvas ao dispositivo detectado. `--apply` só re
 
 ## Estado atual do desenvolvimento
 
-**Pré-release / desenvolvimento inicial.** A versão atual é [`v0.1.0-alpha.1`](https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.1), o primeiro pré-release público da implementação independente. Interfaces, tratamento de protocolo e comportamentos ainda podem mudar antes da 1.0. As alterações são registradas em [CHANGELOG.md](CHANGELOG.md).
+**Pré-release / desenvolvimento inicial.** A versão atual é [`v0.1.0-alpha.2`](https://github.com/kassio-lab/Attack-Shark-R1-Unofficial/releases/tag/v0.1.0-alpha.2), o segundo pré-release público da implementação independente. Interfaces, tratamento de protocolo e comportamentos ainda podem mudar antes da 1.0. As alterações são registradas em [CHANGELOG.md](CHANGELOG.md).
 
 ## Limitações conhecidas
 
 - Os perfis podem ser aplicados, mas ainda não podem ser salvos, carregados ou editados.
 - O suporte a macros não está implementado.
-- O modo com fio `1d57:fa61` passou nos testes físicos de Apply, leitura e restauração usando consultas de DPI/configuração de 52/13 bytes. O `fa55` legado continua sem teste físico.
-- A ausência de resposta pode indicar repouso ou perda de sinal. Nesta sessão só foi observado o nível 10. Não há estimativa de descarga. A última leitura recebe horário e o cache legado `lastBatteryPercent` nunca aparece como leitura atual.
-- As taxas de polling foram medidas apenas no receptor 2.4 GHz `1d57:fa60` testado; outras unidades/variações permanecem não verificadas.
-- O efeito visível do temporizador de suspensão não foi verificado (a unidade de teste não mostrou mudança observável antes da suspensão profunda), e intervalos de suspensão profunda acima de 40 minutos e o tempo exato de suspensão continuam parciais.
+- O modo com fio `1d57:fa61` passou nos testes físicos de Apply, leitura e restauração usando consultas de DPI/configuração de 52/13 bytes (16 alterações e 16 restaurações na sessão de 22/12/2026). O `fa55` legado continua sem teste físico.
+- A ausência de resposta pode indicar repouso ou perda de sinal. O receptor já foi observado no nível 10/10 (100%) e no nível 9/10 (90%, quadro `03 10 40 01 09`, indicação de carga desligada) após dias de uso. Estado de carregamento, limites intermediários de descarga, curva de bateria e autonomia total continuam desconhecidos, sem estimativas. A última leitura recebe horário e o cache legado `lastBatteryPercent` nunca aparece como leitura atual.
+- As taxas de polling foram medidas apenas no receptor 2.4 GHz `1d57:fa60` testado; medições curtas via HID foram coerentes com as quatro configurações (cerca de 1001/501/251/126 relatórios/s em uma execução, e 949,3 relatórios/s a 1000 Hz em outra captura parcial). 1000 Hz sustentado e outras unidades/variações permanecem não verificados.
+- A sensibilidade absoluta de DPI/CPI não foi calibrada por deslocamento físico medido; o valor verificado é a configuração codificada nos relatórios e lida de volta do firmware.
+- O efeito específico de suavização do Ripple Control não foi isolado do Angle Snap, e latência de clique, Key Response e efeitos dos filtros no modo com fio não foram medidos independentemente.
+- O efeito visível do temporizador de suspensão não foi verificado (a unidade de teste não mostrou mudança observável antes da suspensão profunda); intervalos de suspensão profunda acima de 40 minutos, transições de carregamento e o momento exato de entrada/suspensão continuam parciais.
 - O modo de iluminação armazenado não tem efeito visível na unidade R1 testada (sem LED endereçável); o comportamento de iluminação em unidades da família X11 não foi verificado.
+- Uma desconexão do receptor foi observada após escrita de 12100 DPI; os relatórios receberam ACK, mas a verificação falhou e o rollback retornou falha, depois do que o receptor reenumerou. A causa é desconhecida. O rollback é testado com injeção de falhas e falhas simuladas; uma falha física espontânea de rollback não foi induzida.
 - Bytes do Relatório `0x05` sem semântica documentada (incluindo bytes 6..8 e os nibbles baixos de alguns campos) são preservados a partir do snapshot bruto e cobertos por testes unitários com as capturas documentadas, mas sua equivalência leitura/escrita não foi revalidada em hardware físico nesta revisão.
 - A interface do aplicativo está disponível apenas em inglês no momento.
 - Ainda não há pacotes de distribuição (AUR, `.deb` etc.); o repositório inclui uma regra udev para acesso USB.

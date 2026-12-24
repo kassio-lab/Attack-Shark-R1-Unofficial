@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-This project is in early development and has no tagged releases yet. Security fixes are applied to the current development branch (`r1-unofficial`). Older commits and branches are not actively maintained.
+This project is in early development. The current public pre-release is `v0.1.0-alpha.2`; security fixes are applied to the `main` branch. Older releases, commits and side branches are not actively maintained.
 
 ## Reporting a vulnerability
 
@@ -33,4 +33,4 @@ General application bugs, UI glitches and device compatibility problems should b
 ## Notes
 
 - The application communicates directly with USB hardware and may require access permissions for the mouse interface. Do not post raw device dumps containing personal or sensitive information.
-- Original source code and documentation are MIT-licensed. Historical image assets and protocol references have separate provenance documented in `docs/PROVENANCE.md`.
+- Original source code, documentation and artwork are MIT-licensed. Third-party libraries and protocol references are documented in `docs/PROVENANCE.md` and `NOTICE`.

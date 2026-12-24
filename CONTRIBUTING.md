@@ -7,7 +7,7 @@ Thank you for considering a contribution. This project is an independent, commun
 - Open an issue to discuss larger changes, new device support or protocol changes before writing a large patch.
 - Keep changes focused. Avoid mixing unrelated refactors, UI changes and protocol changes in the same pull request.
 - Do not include build artifacts, temporary files, credentials or personal device dumps.
-- Original source code and documentation are licensed under MIT (see `LICENSE`). Bundled historical image assets have separate provenance documented in `docs/PROVENANCE.md`; do not relicense them without confirming their rights.
+- Original source code, documentation and artwork are licensed under MIT (see `LICENSE`). The provenance audit in `docs/PROVENANCE.md` documents the origin of every file; do not add third-party assets without clear licensing.
 - If you are contributing on behalf of an employer or another rights holder, mention any licensing constraints in your issue or pull request.
 
 ## Development setup
@@ -66,7 +66,7 @@ Before opening a pull request:
    ctest --test-dir build --output-on-failure
    ```
 
-   The unit, settings and UI tests do not require hardware. `r1.hardware.probe` requires a physical Attack Shark mouse and is skipped automatically by CTest when none is present.
+   The protocol, settings, authorization, isolation and UI tests do not require hardware. The physical hardware probe is opt-in (`-DR1_ENABLE_HARDWARE_TESTS=ON`) and requires a connected Attack Shark mouse; a plain `ctest` run does not build it.
 3. Launch the GUI and verify the affected page or interaction.
 4. If your change touches device communication, test it on real hardware and state the model, connection mode (wireless dongle or USB cable), battery state and observed result. The manual `--apply` probe writes settings to the connected mouse, so use it deliberately:
 
@@ -76,7 +76,7 @@ Before opening a pull request:
 
 5. Check that no build output, generated files or unrelated changes are staged.
 
-In your pull request, describe what you tested and what could not be tested. There is currently no CI pipeline in the repository; local verification is required.
+In your pull request, describe what you tested and what could not be tested. GitHub Actions runs the build, warnings-as-errors and ASan/UBSan jobs on Ubuntu; physical hardware validation remains local and should be reported explicitly.
 
 ## Commit and pull request guidelines
 

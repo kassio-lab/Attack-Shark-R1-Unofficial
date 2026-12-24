@@ -19,7 +19,7 @@ redistribute that code even if the working tree no longer contains it.
 For that reason this repository was published with an **independent history**: a
 single root commit containing the validated tree. It has no ancestry from any
 earlier project, and no legacy blob is reachable from it. The earlier history was
-kept intact in a private archive; it was not rewritten, and nothing was
+kept separately outside this repository; it was not rewritten, and nothing was
 force-pushed.
 
 ## What this history contains
@@ -60,5 +60,5 @@ git ls-files | grep -E 'atsx11|uiwidgets|hook\.|dpimap|apply_main' || echo "no l
 ## Versioning
 
 The project uses pre-release semantic versioning while it is below 1.0.
-`v0.1.0-alpha.1` is the first public pre-release; the full list of changes is in
-[CHANGELOG.md](../CHANGELOG.md).
+`v0.1.0-alpha.1` was the first public pre-release and `v0.1.0-alpha.2` is the
+second; the full list of changes is in [CHANGELOG.md](../CHANGELOG.md).
